@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nanocloud-io/nanocloud/internal/config"
 	"github.com/nanocloud-io/nanocloud/internal/metadata"
 	"github.com/nanocloud-io/nanocloud/internal/storage"
 )
@@ -70,5 +71,28 @@ func TestRestrictVMFiles(t *testing.T) {
 		if mode != want {
 			t.Errorf("%s has mode %04o, want %04o", name, mode, want)
 		}
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	cases := map[string]struct {
+		flag string
+		cfg  config.Config
+		want string
+	}{
+		"flag alone":          {":8080", config.Config{}, ":8080"},
+		"port from config":    {":8080", config.Config{Port: 9000}, ":9000"},
+		"host from config":    {":8080", config.Config{ListenAddress: "127.0.0.1"}, "127.0.0.1:8080"},
+		"both from config":    {":8080", config.Config{Port: 9000, ListenAddress: "10.0.0.5"}, "10.0.0.5:9000"},
+		"ipv6 is bracketed":   {":8080", config.Config{ListenAddress: "::1"}, "[::1]:8080"},
+		"flag host kept":      {"127.0.0.1:8080", config.Config{Port: 9000}, "127.0.0.1:9000"},
+		"malformed flag kept": {"nonsense", config.Config{Port: 9000}, "nonsense"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := listenAddr(tc.flag, &tc.cfg); got != tc.want {
+				t.Errorf("listenAddr(%q) = %q, want %q", tc.flag, got, tc.want)
+			}
+		})
 	}
 }

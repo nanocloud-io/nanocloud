@@ -43,6 +43,7 @@ const defaultConfig = `storage_pools:
     default: true
 
 # port: 8080
+# listen_address: 127.0.0.1  # this machine only; unset, it listens on every interface
 # image_cache_dir: /var/lib/nano-cloud/images
 `
 
