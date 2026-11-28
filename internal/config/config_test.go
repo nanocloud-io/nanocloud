@@ -185,3 +185,34 @@ func TestLoad_TLS(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_ListenAddress(t *testing.T) {
+	cases := map[string]struct {
+		value   string
+		wantErr bool
+	}{
+		"unset is every interface": {"", false},
+		"loopback":                 {"127.0.0.1", false},
+		"ipv6 loopback":            {"::1", false},
+		"unspecified":              {"0.0.0.0", false},
+		"hostname is refused":      {"localhost", true},
+		"with a port is refused":   {"127.0.0.1:8080", true},
+		"link-local ipv6 refused":  {"fe80::1", true},
+		"link-local ipv4 is fine":  {"169.254.1.2", false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			content := "storage_pools:\n  - name: default\n    path: " + t.TempDir() + "\n    default: true\n"
+			if tc.value != "" {
+				content += "listen_address: \"" + tc.value + "\"\n"
+			}
+			cfg, err := config.Load(writeConfig(t, content))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Load error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.ListenAddress != tc.value {
+				t.Errorf("ListenAddress = %q, want %q", cfg.ListenAddress, tc.value)
+			}
+		})
+	}
+}

@@ -2,9 +2,11 @@ package install
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/nanocloud-io/nanocloud/internal/config"
@@ -13,8 +15,11 @@ import (
 
 // endpoint is where the installed daemon answers, read from its config.
 type endpoint struct {
-	scheme   string
-	port     int
+	scheme string
+	port   int
+	// host is config.yaml's listen_address, empty when the daemon listens on
+	// every interface.
+	host     string
 	stateDir string
 	// selfSigned is whether the daemon makes its own certificate.
 	selfSigned bool
@@ -28,6 +33,7 @@ func installedEndpoint() endpoint {
 		if cfg.Port != 0 {
 			e.port = cfg.Port
 		}
+		e.host = cfg.ListenAddress
 		if cfg.MetadataPath != "" {
 			e.stateDir = filepath.Dir(cfg.MetadataPath)
 		}
@@ -44,24 +50,63 @@ func installedEndpoint() endpoint {
 	return e
 }
 
-// healthURL is the liveness endpoint over loopback.
-func (e endpoint) healthURL() string {
-	return fmt.Sprintf("%s://127.0.0.1:%d/health", e.scheme, e.port)
-}
-
-// browserURL is the address to open from another machine on the network.
-func (e endpoint) browserURL() string {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		host = "localhost"
+// probeHost is where the daemon can be reached from this machine: loopback,
+// unless it was told to listen on one address, which then answers nowhere else.
+func (e endpoint) probeHost() string {
+	if ip := net.ParseIP(e.host); ip != nil && !ip.IsUnspecified() {
+		return e.host
 	}
-	return fmt.Sprintf("%s://%s:%d", e.scheme, host, e.port)
+	return "127.0.0.1"
 }
 
-// printAccess tells the user where to open the UI and, for a self-signed
-// certificate, the fingerprint to compare against the browser's warning.
+// healthURL is the liveness endpoint, dialled from this machine.
+func (e endpoint) healthURL() string {
+	return fmt.Sprintf("%s://%s/health", e.scheme, net.JoinHostPort(e.probeHost(), strconv.Itoa(e.port)))
+}
+
+// anyInterface is whether the daemon listens on every interface, which an
+// unset listen_address and an explicit 0.0.0.0 or :: both mean.
+func (e endpoint) anyInterface() bool {
+	ip := net.ParseIP(e.host)
+	return e.host == "" || (ip != nil && ip.IsUnspecified())
+}
+
+// loopbackOnly is whether the daemon listens on this machine's loopback alone.
+func (e endpoint) loopbackOnly() bool {
+	ip := net.ParseIP(e.host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// browserURL is the address to open the UI at: from another machine on the
+// network when the daemon listens on every interface, otherwise the one
+// address it listens on.
+func (e endpoint) browserURL() string {
+	host := e.host
+	switch {
+	case e.loopbackOnly():
+		host = "localhost"
+	case e.anyInterface():
+		var err error
+		if host, err = os.Hostname(); err != nil || host == "" {
+			host = "localhost"
+		}
+	}
+	return fmt.Sprintf("%s://%s", e.scheme, net.JoinHostPort(host, strconv.Itoa(e.port)))
+}
+
+// printAccess tells the user where to open the UI, who can reach it, and, for
+// a self-signed certificate, the fingerprint to compare against the browser's
+// warning.
 func (e endpoint) printAccess() {
 	fmt.Printf("Service is running. Open %s in your browser.\n", e.browserURL())
+	switch {
+	case e.loopbackOnly():
+		hostname, _ := os.Hostname()
+		fmt.Println("The UI listens on this machine only (listen_address in config.yaml). From another computer:")
+		fmt.Printf("  ssh -L %d:localhost:%d %s\n", e.port, e.port, hostname)
+	case e.anyInterface():
+		fmt.Println("The UI is reachable from your network and asks for a login; set listen_address in config.yaml to limit it to one address.")
+	}
 	if !e.selfSigned {
 		return
 	}

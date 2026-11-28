@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -83,6 +84,22 @@ func main() {
 	}
 }
 
+// listenAddr applies config.yaml's port and listen_address over the --addr
+// flag, so the file wins the way it already did for the port.
+func listenAddr(flagAddr string, cfg *config.Config) string {
+	host, port, err := net.SplitHostPort(flagAddr)
+	if err != nil {
+		return flagAddr
+	}
+	if cfg.ListenAddress != "" {
+		host = cfg.ListenAddress
+	}
+	if cfg.Port != 0 {
+		port = strconv.Itoa(cfg.Port)
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // cmdServe wires up every dependency and runs the HTTP server until it is
 // asked to stop. Once the server runs it returns errors rather than calling
 // log.Fatal, so the process exits only after a graceful shutdown; the
@@ -99,9 +116,7 @@ func cmdServe(args []string) error {
 		log.Fatalf("config: %v", err)
 	}
 
-	if cfg.Port != 0 {
-		*addr = fmt.Sprintf(":%d", cfg.Port)
-	}
+	*addr = listenAddr(*addr, cfg)
 
 	webFS, err := fs.Sub(nanocloud.WebFS, "web/dist")
 	if err != nil {

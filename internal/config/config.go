@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"log"
+	"net"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -24,6 +25,10 @@ type Config struct {
 	LibvirtURI string `yaml:"libvirt_uri"`
 	// Port is the TCP port the HTTP server listens on. Defaults to 8080 if zero.
 	Port int `yaml:"port"`
+	// ListenAddress is the IP the HTTP server binds. Empty means every
+	// interface; 127.0.0.1 keeps the UI reachable from this machine only.
+	// An IP, never a hostname: the installer's health probe dials it as is.
+	ListenAddress string `yaml:"listen_address"`
 	// ImageCacheDir is where pulled cloud images are stored.
 	// Defaults to /var/lib/nano-cloud/images when empty.
 	ImageCacheDir string `yaml:"image_cache_dir"`
@@ -148,6 +153,16 @@ func (c *Config) validate() error {
 	}
 	if defaults > 1 {
 		return fmt.Errorf("config: exactly one storage pool must have default: true (found %d)", defaults)
+	}
+	if c.ListenAddress != "" {
+		ip := net.ParseIP(c.ListenAddress)
+		if ip == nil {
+			return fmt.Errorf("config: listen_address must be an IP address, not %q", c.ListenAddress)
+		}
+		// Binding fe80::/10 needs a zone (fe80::1%eth0), which an IP cannot carry.
+		if ip.To4() == nil && ip.IsLinkLocalUnicast() {
+			return fmt.Errorf("config: listen_address %q is link-local IPv6, which cannot be bound without a zone", c.ListenAddress)
+		}
 	}
 	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
 		return fmt.Errorf("config: tls.cert and tls.key must be set together")

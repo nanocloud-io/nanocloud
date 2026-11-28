@@ -55,6 +55,7 @@ const defaultConfig = `storage_pools:
     default: true
 image_cache_dir: "` + imagesDir + `"
 metadata_path: "` + dataDir + `/metadata.json"
+# listen_address: 127.0.0.1  # this machine only; unset, it listens on every interface
 `
 
 // Run executes the install sequence. unitBytes is the embedded launchd job.
