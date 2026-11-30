@@ -200,3 +200,26 @@ func TestSettled(t *testing.T) {
 		})
 	}
 }
+
+// A run recorded while the clock read 2035 must not hold the schedule for
+// years once the clock is corrected.
+func TestNextRun_LastRunInTheFuture(t *testing.T) {
+	now := utc(2027, 3, 2, 5, 0)
+	last := utc(2035, 1, 1, 0, 0)
+	next, err := nextRun(nightly, last, now, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := utc(2027, 3, 3, 4, 0); !next.Equal(want) {
+		t.Errorf("next = %v, want %v", next, want)
+	}
+	// The record is untrustworthy, so it is not due yet; once the caller
+	// stores the corrected time in its place the next night's run is.
+	long := utc(2027, 1, 1, 0, 0)
+	if d, _ := due(nightly, last, now, time.UTC, nil, long); d {
+		t.Error("due the moment a future-dated record was seen")
+	}
+	if d, _ := due(nightly, now, utc(2027, 3, 3, 4, 0), time.UTC, nil, long); !d {
+		t.Error("not due on the first night after the record was corrected")
+	}
+}

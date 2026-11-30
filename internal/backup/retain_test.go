@@ -106,23 +106,24 @@ func TestRetention_NeverDeletesNewestGoodOrAfterFailure(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	ago := func(h int) time.Time { return now.Add(-time.Duration(h) * time.Hour) }
 	bad := func(h int) Item { it := item(ago(h)); it.Good = false; return it }
-	none := Rules{}
+	// Rules{} keeps everything (see Validate), so the smallest valid rules stand in.
+	least := Rules{Daily: 1}
 
 	t.Run("newest good survives rules that keep nothing", func(t *testing.T) {
-		keep, drop := retainOne(t, []Item{item(ago(100)), item(ago(300)), item(ago(500))}, none, now, time.UTC)
+		keep, drop := retainOne(t, []Item{item(ago(100)), item(ago(300)), item(ago(500))}, least, now, time.UTC)
 		if len(keep) != 1 || keep[0] != item(ago(100)) || len(drop) != 2 {
 			t.Fatalf("keep=%v drop=%v", ids(keep), ids(drop))
 		}
 	})
 	t.Run("anything under 24 h survives", func(t *testing.T) {
-		keep, _ := retainOne(t, []Item{item(ago(2)), item(ago(23)), item(ago(25))}, none, now, time.UTC)
+		keep, _ := retainOne(t, []Item{item(ago(2)), item(ago(23)), item(ago(25))}, least, now, time.UTC)
 		if len(keep) != 2 {
 			t.Fatalf("keep = %s, want the 2 h and 23 h backups", ids(keep))
 		}
 	})
 	t.Run("a failed run prunes nothing", func(t *testing.T) {
 		items := []Item{bad(1), item(ago(100)), item(ago(300)), item(ago(500))}
-		keep, drop := retainOne(t, items, none, now, time.UTC)
+		keep, drop := retainOne(t, items, least, now, time.UTC)
 		if len(drop) != 0 || len(keep) != len(items) {
 			t.Fatalf("drop = %s", ids(drop))
 		}
@@ -182,5 +183,56 @@ func TestRetention_IgnoresSubjectsWithoutPolicy(t *testing.T) {
 	}
 	if kept != len(items)/2 {
 		t.Fatalf("kept %d of %d backups of the unpoliced subject", kept, len(items)/2)
+	}
+}
+
+func TestRules_Validate(t *testing.T) {
+	for r, ok := range map[Rules]bool{
+		{}:                                 false,
+		{Daily: -1, Weekly: 3}:             false,
+		{Daily: 1, Weekly: 0, Monthly: -2}: false,
+		{Daily: 1}:                         true,
+		{Monthly: 6}:                       true,
+	} {
+		if err := r.Validate(); (err == nil) != ok {
+			t.Errorf("%+v.Validate() = %v, want ok=%v", r, err, ok)
+		}
+	}
+}
+
+// Rules that decoded without their keys say nothing about what to keep, so
+// the subject's history must stand.
+func TestRetain_InvalidRulesKeepEverything(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var items []Item
+	for day := 0; day < 10; day++ {
+		items = append(items, item(time.Date(2026, 12, 10-day, 4, 0, 0, 0, time.UTC)))
+	}
+	for name, r := range map[string]Rules{"all zero": {}, "negative": {Daily: -3}} {
+		keep, drop := retainOne(t, items, r, now, time.UTC)
+		if len(drop) != 0 || len(keep) != len(items) {
+			t.Errorf("%s: kept %d, dropped %d; want all kept", name, len(keep), len(drop))
+		}
+	}
+}
+
+// An id dated in the future is either a clock that ran ahead or a planted
+// name; it must not take the newest slot from real backups.
+func TestRetain_IgnoresIDsDatedInTheFuture(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	at := func(day int) Item { return item(time.Date(2026, 12, day, 4, 0, 0, 0, time.UTC)) }
+	planted := Item{Subject: testSubject, ID: "99991231T235959Z-abcd", Trigger: "schedule", Good: true}
+	items := []Item{planted, at(10), at(9), at(8)}
+
+	keep, drop := retainOne(t, items, Rules{Daily: 2}, now, time.UTC)
+	if got := ids(drop); got != "20261208T0400" {
+		t.Errorf("dropped %q, want only the third night", got)
+	}
+	var seen bool
+	for _, k := range keep {
+		seen = seen || k.ID == planted.ID
+	}
+	if !seen {
+		t.Error("the future-dated backup was pruned; it is not ours to judge")
 	}
 }

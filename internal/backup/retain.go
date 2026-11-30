@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"sort"
 	"time"
 )
@@ -12,6 +13,9 @@ const TriggerBeforeRestore = "before-restore"
 const (
 	freshFor         = 24 * time.Hour
 	beforeRestoreFor = 7 * 24 * time.Hour
+	// futureSlack is how far ahead of now an id may be dated and still count;
+	// beyond it the id came from a wrong clock or was planted.
+	futureSlack = 24 * time.Hour
 )
 
 // Subject names what a backup is of. Retention is decided per subject.
@@ -27,6 +31,17 @@ type Rules struct {
 	Monthly int `json:"monthly"`
 }
 
+// Validate refuses rules that keep nothing, or a negative count.
+func (r Rules) Validate() error {
+	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 {
+		return errors.New("retain: keep counts cannot be negative")
+	}
+	if r.Daily == 0 && r.Weekly == 0 && r.Monthly == 0 {
+		return errors.New("retain: at least one of daily, weekly or monthly must be above zero")
+	}
+	return nil
+}
+
 // Item is one backup as retention sees it. Good means it finished and, for a
 // database, its restore drill did not fail; a backup still being checked is
 // not good yet.
@@ -39,7 +54,10 @@ type Item struct {
 
 // Retain splits items into those to keep and those to prune, each in input
 // order. A subject missing from rules is kept whole: backups of a deleted VM
-// or service have no policy and are only ever removed by hand.
+// or service have no policy and are only ever removed by hand. So is one whose
+// rules fail Validate, since rules decoded without their keys are not a wish to
+// keep one backup. Ids dated more than futureSlack ahead of now are ignored
+// like unreadable ones.
 //
 // Per subject, good backups are walked newest first and the newest in each of
 // the last Daily days, Weekly ISO weeks and Monthly months is kept, where a
@@ -60,7 +78,7 @@ func Retain(items []Item, rules map[Subject]Rules, now time.Time, loc *time.Loca
 	}
 	dropped := make([]bool, len(items))
 	for s, idx := range groups {
-		if r, ok := rules[s]; ok {
+		if r, ok := rules[s]; ok && r.Validate() == nil {
 			markDrops(items, idx, r, now, loc, dropped)
 		}
 	}
@@ -86,7 +104,7 @@ func markDrops(items []Item, idx []int, r Rules, now time.Time, loc *time.Locati
 			continue
 		}
 		t, err := time.Parse(idLayout, items[i].ID[:len(idLayout)])
-		if err != nil {
+		if err != nil || t.Sub(now) > futureSlack {
 			continue
 		}
 		if items[i].Trigger == TriggerBeforeRestore {

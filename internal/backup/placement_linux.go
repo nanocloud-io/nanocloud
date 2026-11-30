@@ -5,6 +5,7 @@ package backup
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -74,18 +75,48 @@ func mediaOf(sysRoot string, dev uint64) Media {
 	if strings.Contains("/"+rel, "/usb") {
 		return MediaRemovable
 	}
+	fixed := false
 	for ; p != root; p = filepath.Dir(p) {
 		b, err := os.ReadFile(filepath.Join(p, "removable"))
 		if err != nil {
 			continue
 		}
+		// The disk says "0"/"1"; a PCI port, where the kernel has the
+		// attribute, says "fixed"/"removable"/"unknown", and a Thunderbolt
+		// enclosure shows as removable only there.
 		switch strings.TrimSpace(string(b)) {
-		case "0":
-			return MediaFixed
-		case "1":
+		case "1", "removable":
 			return MediaRemovable
+		case "0", "fixed":
+			fixed = true
+		case "unknown":
+		default:
+			return MediaUnknown
 		}
-		return MediaUnknown
+	}
+	// A disk is only fixed on a bus known to be inside the box. Virtual
+	// devices (loop, nbd) and iSCSI report "0" too, and are not.
+	if fixed && internalBus(rel) {
+		return MediaFixed
 	}
 	return MediaUnknown
 }
+
+// internalBus reports whether a path below the sysfs root runs through PCI to
+// SATA, SCSI/SAS, NVMe or virtio. mmc is left out because an SD card is
+// carried away. UNVERIFIED: shapes from the sysfs ABI, not a real host.
+var internalBus = func() func(string) bool {
+	seg := regexp.MustCompile(`^(ata\d+|host\d+|nvme|virtio\d+)$`)
+	return func(rel string) bool {
+		parts := strings.Split(rel, "/")
+		if len(parts) < 2 || parts[0] != "devices" || !strings.HasPrefix(parts[1], "pci") {
+			return false
+		}
+		for _, p := range parts[2:] {
+			if seg.MatchString(p) {
+				return true
+			}
+		}
+		return false
+	}
+}()

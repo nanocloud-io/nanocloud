@@ -61,6 +61,18 @@ func TestMediaOf(t *testing.T) {
 		"usb in the path, flag says fixed": {"pci0000:00/usb1/1-1/block/sdb", "0", MediaRemovable},
 		"no removable file":                {"pci0000:00/ata1/block/sdb", "", MediaUnknown},
 		"garbage in removable":             {"pci0000:00/ata1/block/sdb", "maybe", MediaUnknown},
+
+		// Fixed is a positive claim: internal-bus paths only. These layouts are
+		// UNVERIFIED, written from the documented sysfs ABI; spike S04 has not
+		// run on a real host.
+		"nvme":                      {"pci0000:00/0000:00:1d.0/0000:3b:00.0/nvme/nvme0/nvme0n1", "0", MediaFixed},
+		"virtio disk":               {"pci0000:00/0000:00:04.0/virtio2/block/vda", "0", MediaFixed},
+		"sata through scsi host":    {"pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda", "0", MediaFixed},
+		"loop device":               {"virtual/block/loop0", "0", MediaUnknown},
+		"nbd device":                {"virtual/block/nbd0", "0", MediaUnknown},
+		"iscsi lun":                 {"platform/host3/session1/target3:0:0/3:0:0:0/block/sdb", "0", MediaUnknown},
+		"pci device of unknown bus": {"pci0000:00/0000:00:1c.0/0000:05:00.0/block/sdb", "0", MediaUnknown},
+		"sd card in an mmc host":    {"pci0000:00/0000:00:1a.0/mmc_host/mmc0/mmc0:0001/block/mmcblk0", "0", MediaUnknown},
 	} {
 		if got := mediaOf(fakeSysfs(t, dev, c.path, c.removable), dev); got != c.want {
 			t.Errorf("%s: mediaOf = %v, want %v", name, got, c.want)
@@ -68,5 +80,25 @@ func TestMediaOf(t *testing.T) {
 	}
 	if mediaOf(t.TempDir(), dev) != MediaUnknown || mediaOf(t.TempDir(), 0) != MediaUnknown {
 		t.Error("a device with no sysfs entry must stay unknown")
+	}
+}
+
+// An external enclosure on an internal-looking bus (Thunderbolt NVMe) is only
+// told apart by the PCI port saying so. UNVERIFIED layout, as above.
+func TestMediaOf_PCIPortSaysRemovable(t *testing.T) {
+	dev := unix.Mkdev(259, 1)
+	for value, want := range map[string]Media{
+		"removable": MediaRemovable,
+		"fixed":     MediaFixed,
+		"unknown":   MediaFixed, // the usual answer, and no evidence against
+	} {
+		root := fakeSysfs(t, dev, "pci0000:00/0000:00:1c.0/0000:05:00.0/nvme/nvme1/nvme1n1", "0")
+		port := filepath.Join(root, "devices", "pci0000:00/0000:00:1c.0/0000:05:00.0")
+		if err := os.WriteFile(filepath.Join(port, "removable"), []byte(value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := mediaOf(root, dev); got != want {
+			t.Errorf("port says %q: mediaOf = %v, want %v", value, got, want)
+		}
 	}
 }

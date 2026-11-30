@@ -88,7 +88,10 @@ func nextRun(w When, lastRunStart, now time.Time, loc *time.Location) (time.Time
 		loc = time.UTC
 	}
 	anchor := lastRunStart
-	if anchor.IsZero() {
+	// A last run dated after now was recorded by a clock that was ahead; taking
+	// it at its word would hold the schedule until then. The caller must store
+	// the corrected time, or this slides forward with now and is never due.
+	if anchor.IsZero() || anchor.After(now) {
 		anchor = now
 	}
 	y, mo, d := anchor.In(loc).Date()

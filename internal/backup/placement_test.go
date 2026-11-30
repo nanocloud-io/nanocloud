@@ -76,3 +76,11 @@ func TestPlacement_UnknownIsEncrypted(t *testing.T) {
 		t.Error("a fixed ext4 disk was classified as non-local")
 	}
 }
+
+// A destination whose device number is unknown cannot be shown to be elsewhere.
+func TestPlacement_UnknownDeviceIsLevel1(t *testing.T) {
+	got := Place(Evidence{FS: "ext4", Media: MediaFixed}, []uint64{5})
+	if got.Level != 1 {
+		t.Errorf("Place with Dev 0 = %+v, want level 1", got)
+	}
+}

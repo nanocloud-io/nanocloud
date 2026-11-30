@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nanocloud-io/nanocloud/internal/storage"
 )
@@ -439,5 +440,139 @@ func TestFolder_LocateReportsPlacement(t *testing.T) {
 		if got := f.Locate(); got != c.want {
 			t.Errorf("%s: Locate = %+v, want %+v", name, got, c.want)
 		}
+	}
+}
+
+// Anyone with write access to the share can plant a FIFO at a backup's name;
+// open(2) on one waits for a writer that never comes.
+func TestFolder_GetRefusesAFIFOWithoutBlocking(t *testing.T) {
+	ctx := context.Background()
+	f, root := newTestFolder(t)
+	k := tKey(t, "web", "manifest.json")
+	p, _ := k.Path()
+	full := filepath.Join(root, p)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(full, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A regressed Get is parked in open(2); a writer lets it go, so the
+	// regression fails this test instead of hanging the suite.
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(full, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close() //nolint:errcheck // only releasing a blocked reader
+		}
+	})
+
+	got := make(chan error, 1)
+	go func() {
+		rc, err := f.Get(ctx, k)
+		if rc != nil {
+			_ = rc.Close() //nolint:errcheck // test read
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Error("Get returned a FIFO as if it were a backup file")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Get blocked on a FIFO")
+	}
+
+	type result struct {
+		ok  bool
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ok, err := Complete(ctx, f, tBox, "vm", "web", tID)
+		done <- result{ok, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil || r.ok {
+			t.Errorf("Complete = %v, %v; a FIFO is not a manifest", r.ok, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Complete blocked on a FIFO")
+	}
+}
+
+// Directories Put created are entries in their parents, which a power cut
+// can undo unless each parent is synced too.
+func TestFolder_PutSyncsEveryDirectoryAboveTheFile(t *testing.T) {
+	f, _ := newTestFolder(t)
+	k := tKey(t, "web", "vda.qcow2")
+	var synced []string
+	f.fsync = func(r *os.Root, dir string) error {
+		synced = append(synced, dir)
+		return syncDir(r, dir)
+	}
+	tPut(t, f, k, "disk")
+
+	// The call order is checked, not durability: a power cut cannot be tested.
+	want := []string{
+		"nanocloud/" + tBox + "/vm/web/" + tID,
+		"nanocloud/" + tBox + "/vm/web",
+		"nanocloud/" + tBox + "/vm",
+		"nanocloud/" + tBox,
+		"nanocloud",
+		".",
+	}
+	if strings.Join(synced, "\n") != strings.Join(want, "\n") {
+		t.Errorf("synced %q, want %q", synced, want)
+	}
+}
+
+// A Put that returns an error must leave nothing published: a manifest left
+// behind would read as a finished backup the job believes it never made.
+func TestFolder_PutUndoesItselfWhenTheFinalSyncFails(t *testing.T) {
+	f, root := newTestFolder(t)
+	boom := errors.New("disk said no")
+	f.fsync = func(*os.Root, string) error { return boom }
+	k := tKey(t, "web", "manifest.json")
+
+	if _, err := f.Put(context.Background(), k, strings.NewReader("{}")); !errors.Is(err, boom) {
+		t.Fatalf("Put = %v, want the sync error", err)
+	}
+	f.fsync = syncDir
+	if _, err := f.Get(context.Background(), k); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a failed Put left its object published: %v", err)
+	}
+	if ok, err := Complete(context.Background(), f, tBox, "vm", "web", tID); err != nil || ok {
+		t.Errorf("Complete = %v, %v after a failed manifest Put", ok, err)
+	}
+	if es, _ := os.ReadDir(filepath.Join(root, stagingDir)); len(es) != 0 {
+		t.Errorf("a failed Put left staging files: %v", es)
+	}
+}
+
+// A link inside a pool leads into it, whatever the path says.
+func TestNewFolder_RefusesARootThatResolvesIntoAPool(t *testing.T) {
+	d := t.TempDir()
+	pool := filepath.Join(d, "pool")
+	if err := os.MkdirAll(filepath.Join(pool, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(d, "elsewhere")
+	if err := os.Symlink(filepath.Join(pool, "sub"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFolder(FolderSpec{Root: link, Pools: []string{pool}, Probe: localProbe}); err == nil {
+		t.Error("NewFolder accepted a root that is a link into a pool")
+	}
+	// The pool itself may be the link.
+	plink := filepath.Join(d, "poollink")
+	if err := os.Symlink(pool, plink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFolder(FolderSpec{Root: filepath.Join(pool, "sub"), Pools: []string{plink}, Probe: localProbe}); err == nil {
+		t.Error("NewFolder accepted a root below a pool named by a link")
+	}
+	if _, err := NewFolder(FolderSpec{Root: d, Pools: []string{filepath.Join(d, "gone")}, Probe: localProbe}); err == nil {
+		t.Error("NewFolder accepted a pool it could not resolve")
 	}
 }

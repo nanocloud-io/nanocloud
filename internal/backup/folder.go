@@ -84,6 +84,7 @@ type Folder struct {
 	place Placement
 
 	// The fields below are what tests replace.
+	fsync      func(r *os.Root, dir string) error
 	space      func() (free, total int64, err error)
 	reserve    func(total int64) int64
 	checkEvery int64
@@ -116,8 +117,18 @@ func NewFolder(s FolderSpec) (*Folder, error) {
 	if st, err := os.Stat(s.Root); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("backup: folder %q is not a directory", s.Root)
 	}
+	// Compared after resolving links: a link inside a pool, or a pool that is
+	// itself a link, leads there whatever the path says.
+	realRoot, err := filepath.EvalSymlinks(s.Root)
+	if err != nil {
+		return nil, fmt.Errorf("backup: folder %q cannot be resolved: %w", s.Root, err)
+	}
 	for _, p := range s.Pools {
-		if r, err := filepath.Rel(filepath.Clean(p), s.Root); err == nil && r != ".." && !strings.HasPrefix(r, "../") {
+		realPool, err := filepath.EvalSymlinks(filepath.Clean(p))
+		if err != nil {
+			return nil, fmt.Errorf("backup: disk pool %q cannot be resolved: %w", p, err)
+		}
+		if r, err := filepath.Rel(realPool, realRoot); err == nil && r != ".." && !strings.HasPrefix(r, "../") {
 			return nil, fmt.Errorf("backup: folder %q is inside the disk pool %q", s.Root, p)
 		}
 	}
@@ -132,7 +143,7 @@ func NewFolder(s FolderSpec) (*Folder, error) {
 	if place.NonLocal {
 		return nil, ErrNonLocalFolder
 	}
-	f := &Folder{root: s.Root, dev: s.Dev, place: place, reserve: defaultReserve, checkEvery: checkEvery}
+	f := &Folder{root: s.Root, dev: s.Dev, place: place, fsync: syncDir, reserve: defaultReserve, checkEvery: checkEvery}
 	f.space = func() (int64, int64, error) {
 		free, total, err := storage.FreeSpace(f.root)
 		return int64(free), int64(total), err //nolint:gosec // disk sizes fit in int64
@@ -315,8 +326,28 @@ func (f *Folder) Put(ctx context.Context, key ObjectKey, rd io.Reader) (written 
 		return written, err
 	}
 	published = true
-	// Without this the rename is atomic but a power cut can still undo it.
-	return written, syncDir(r, dir)
+	// The rename is atomic but a power cut can still undo it, and so can it
+	// undo a directory MkdirAll just made, which is an entry in its parent.
+	if err = f.syncUp(r, dir); err != nil {
+		// The object is already visible. Taking it back is the only way a Put
+		// that reports failure leaves things as they were; a manifest left here
+		// would read as a finished backup.
+		return written, errors.Join(err, r.Remove(path))
+	}
+	return written, nil
+}
+
+// syncUp syncs dir and every directory above it, up to the root.
+func (f *Folder) syncUp(r *os.Root, dir string) error {
+	for {
+		if err := f.fsync(r, dir); err != nil {
+			return err
+		}
+		if dir == "." {
+			return nil
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // Get implements Destination. It refuses to open a symlink or anything that
@@ -331,7 +362,9 @@ func (f *Folder) Get(ctx context.Context, key ObjectKey) (io.ReadCloser, error) 
 		return nil, err
 	}
 	defer r.Close() //nolint:errcheck // the handle is only a directory
-	file, err := r.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK keeps open(2) on a planted FIFO from waiting for a writer; the
+	// Stat below then refuses it. Regular files ignore the flag.
+	file, err := r.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if missing(err) {
 		return nil, ErrNotFound
 	}

@@ -46,8 +46,9 @@ func Place(dest Evidence, sources []uint64) Placement {
 	if networkFS[dest.FS] {
 		p.Level = 3
 	}
-	// No sources means nothing shows the destination is elsewhere.
-	if len(sources) == 0 {
+	// No sources, or a destination whose device is unknown, means nothing shows
+	// the destination is elsewhere.
+	if len(sources) == 0 || dest.Dev == 0 {
 		p.Level = 1
 	}
 	for _, s := range sources {
