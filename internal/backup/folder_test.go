@@ -1,0 +1,391 @@
+//go:build !windows
+
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+
+	"github.com/nanocloud-io/nanocloud/internal/storage"
+)
+
+func newTestFolder(t *testing.T) (*Folder, string) {
+	t.Helper()
+	root := t.TempDir()
+	dev, err := FolderDev(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := NewFolder(FolderSpec{Root: root, Dev: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A CI disk may hold less than the real 5 GiB reserve.
+	f.reserve = func(int64) int64 { return 0 }
+	return f, root
+}
+
+func TestFolder_Contract(t *testing.T) {
+	testDestination(t, func(t *testing.T) (Destination, plantFunc) {
+		f, root := newTestFolder(t)
+		return f, func(t *testing.T, raw string, data []byte) {
+			t.Helper()
+			p := filepath.Join(root, filepath.FromSlash(raw))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); errors.Is(err, syscall.ENOTDIR) {
+				return // "a.qcow2/x" cannot exist beside the file "a.qcow2"
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A backup is whatever has a manifest, so a manifest that is visible while
+// half written, or data files left by a dead job, would pass for one.
+func TestFolder_IncompleteBackupIsInvisible(t *testing.T) {
+	ctx := context.Background()
+	f, root := newTestFolder(t)
+	complete := func() bool {
+		t.Helper()
+		ok, err := Complete(ctx, f, tBox, "vm", "web", tID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	// The runner Puts data files first, so a job that dies after them leaves
+	// exactly this state.
+	tPut(t, f, tKey(t, "web", "vda.qcow2"), "disk")
+	if complete() {
+		t.Fatal("data files alone read as a complete backup")
+	}
+
+	// Hold a manifest Put open mid-stream: the bytes are arriving but the
+	// stream has not ended, so nothing may exist at the final name yet.
+	mk := tKey(t, "web", "manifest.json")
+	mp, _ := mk.Path()
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { _, err := f.Put(ctx, mk, pr); done <- err }()
+	if _, err := pw.Write([]byte(`{"format":`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, mp)); err == nil {
+		t.Error("a manifest being written is already at its final name")
+	}
+	if complete() {
+		t.Error("a half-written manifest reads as a complete backup")
+	}
+	_ = pw.CloseWithError(errors.New("link dropped")) //nolint:errcheck // CloseWithError always returns nil
+	if err := <-done; err == nil {
+		t.Fatal("Put of an interrupted stream succeeded")
+	}
+	if complete() {
+		t.Error("an interrupted manifest left a complete backup")
+	}
+
+	// A dead job's leftovers are removed by the sweep, and only this box's.
+	// Staging files carry the box id, so a folder shared by two boxes is swept
+	// per box; the other box's job may be running right now.
+	stale := filepath.Join(root, stagingDir, tBox+".dead")
+	other := filepath.Join(root, stagingDir, "b-ffffff.other")
+	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherBox, err := NewKey("b-ffffff", "vm", "web", tID, "vda.qcow2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tPut(t, f, otherBox, "theirs")
+
+	n, err := f.Sweep(ctx, tBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("Sweep removed %d, want 2 (the manifest-less backup and the staging file)", n)
+	}
+	if got := tList(t, f, tPrefix(t, "", "")); len(got) != 0 {
+		t.Errorf("Sweep left %v", got)
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Errorf("Sweep touched another box's staging file: %v", err)
+	}
+	if _, err := f.Get(ctx, otherBox); err != nil {
+		t.Errorf("Sweep touched another box's backup: %v", err)
+	}
+
+	tPut(t, f, tKey(t, "web", "vda.qcow2"), "disk")
+	tPut(t, f, mk, "{}")
+	if !complete() {
+		t.Fatal("a finished backup is not complete")
+	}
+	if n, err := f.Sweep(ctx, tBox); err != nil || n != 0 {
+		t.Errorf("Sweep of a complete backup = %d, %v; want 0, nil", n, err)
+	}
+}
+
+// Writing under an unmounted mountpoint would fill the root disk while the
+// destination card claims a second disk.
+func TestFolder_RefusesUnmountedMountpoint(t *testing.T) {
+	ctx := context.Background()
+	f, root := newTestFolder(t)
+	// An empty mountpoint is a real directory on the root filesystem, so only
+	// its device number tells it from the disk that belongs there.
+	f.dev++ // the disk the folder was saved on is not what is there now
+	k := tKey(t, "web", "vda.qcow2")
+
+	if _, err := f.Put(ctx, k, strings.NewReader("x")); !errors.Is(err, ErrNotMounted) {
+		t.Errorf("Put = %v, want ErrNotMounted", err)
+	}
+	if _, err := f.Get(ctx, k); !errors.Is(err, ErrNotMounted) {
+		t.Errorf("Get = %v, want ErrNotMounted", err)
+	}
+	if _, err := f.List(ctx, tPrefix(t, "", "")); !errors.Is(err, ErrNotMounted) {
+		t.Errorf("List = %v, want ErrNotMounted", err)
+	}
+	if err := f.Delete(ctx, k); !errors.Is(err, ErrNotMounted) {
+		t.Errorf("Delete = %v, want ErrNotMounted", err)
+	}
+	if _, _, _, err := f.Space(ctx); !errors.Is(err, ErrNotMounted) {
+		t.Errorf("Space = %v, want ErrNotMounted", err)
+	}
+	if !errors.Is(ErrNotMounted, ErrUnreachable) {
+		t.Error("ErrNotMounted must be an ErrUnreachable so the job fails without a fallback")
+	}
+	if es, err := os.ReadDir(root); err != nil || len(es) != 0 {
+		t.Errorf("a refused folder was written to: %v, %v", es, err)
+	}
+}
+
+func TestFolder_AbortsBelowReserve(t *testing.T) {
+	ctx := context.Background()
+	k := tKey(t, "web", "vda.qcow2")
+	data := bytes.Repeat([]byte("x"), 8<<10)
+
+	// The disk filling during a long copy is the case a start-only check misses.
+	t.Run("DropsMidStream", func(t *testing.T) {
+		f, root := newTestFolder(t)
+		f.reserve = func(int64) int64 { return 100 }
+		f.checkEvery = 1 << 10
+		var calls atomic.Int32
+		f.space = func() (int64, int64, error) {
+			if calls.Add(1) == 1 {
+				return 1000, 10000, nil // fine when the job starts
+			}
+			return 50, 10000, nil // something else filled the disk
+		}
+		if _, err := f.Put(ctx, k, bytes.NewReader(data)); !errors.Is(err, ErrBelowReserve) {
+			t.Fatalf("Put = %v, want ErrBelowReserve", err)
+		}
+		if _, err := f.Get(ctx, k); !errors.Is(err, ErrNotFound) {
+			t.Errorf("an aborted Put left an object: %v", err)
+		}
+		if es, _ := os.ReadDir(filepath.Join(root, stagingDir)); len(es) != 0 {
+			t.Errorf("an aborted Put left staging files: %v", es)
+		}
+	})
+
+	t.Run("AlreadyBelowAtStart", func(t *testing.T) {
+		f, _ := newTestFolder(t)
+		f.reserve = func(int64) int64 { return 100 }
+		f.space = func() (int64, int64, error) { return 99, 10000, nil }
+		if _, err := f.Put(ctx, k, strings.NewReader("x")); !errors.Is(err, ErrBelowReserve) {
+			t.Fatalf("Put = %v, want ErrBelowReserve", err)
+		}
+	})
+
+	t.Run("DefaultReserve", func(t *testing.T) {
+		for _, c := range []struct{ total, want int64 }{
+			{100 << 30, 5 << 30},   // 5% is 5 GiB
+			{1000 << 30, 50 << 30}, // 5% beats the floor
+			{10 << 30, 5 << 30},    // the floor beats 5%
+		} {
+			if got := defaultReserve(c.total); got != c.want {
+				t.Errorf("defaultReserve(%d) = %d, want %d", c.total, got, c.want)
+			}
+		}
+	})
+}
+
+// Backups hold guest disks and database dumps; only the owner reads them.
+func TestBackupFilesArePrivate(t *testing.T) {
+	f, root := newTestFolder(t)
+	k := tKey(t, "web", "manifest.json")
+	tPut(t, f, k, "{}")
+	// Directories keep the search bit pools use; a umask may only remove more.
+	p, _ := k.Path()
+
+	for rel := filepath.Dir(p); rel != "."; rel = filepath.Dir(rel) {
+		st, err := os.Lstat(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := st.Mode().Perm(); perm&0o700 != 0o700 || perm&^storage.DirMode != 0 {
+			t.Errorf("%s is %o, want owner-only or %o", rel, perm, storage.DirMode)
+		}
+	}
+	st, err := os.Lstat(filepath.Join(root, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm&0o077 != 0 {
+		t.Errorf("backup file is %o, want no group or other access", perm)
+	}
+	// The README holds nothing secret and is meant to be read without us.
+	rs, err := os.Lstat(filepath.Join(root, "nanocloud", "README.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := rs.Mode().Perm(); perm&0o044 != 0 && perm&0o004 == 0 {
+		t.Errorf("README is %o, want it world-readable", perm)
+	}
+}
+
+func TestFolder_WritesREADMEOnce(t *testing.T) {
+	f, root := newTestFolder(t)
+	tPut(t, f, tKey(t, "web", "vda.qcow2"), "1")
+	p := filepath.Join(root, "nanocloud", "README.txt")
+	got, err := os.ReadFile(p)
+	if err != nil || string(got) != folderREADME {
+		t.Fatalf("README = %q, %v", got, err)
+	}
+	if err := os.WriteFile(p, []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tPut(t, f, tKey(t, "web", "vdb.qcow2"), "1")
+	if got, _ := os.ReadFile(p); string(got) != "edited" {
+		t.Errorf("a later Put rewrote the README: %q", got)
+	}
+}
+
+// Someone with write access to a share can plant a link in the tree; no
+// operation may leave the root through it.
+func TestFolder_DoesNotFollowSymlinkOutOfRoot(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	root, outside := filepath.Join(base, "root"), filepath.Join(base, "outside")
+	for _, d := range []string{root, outside} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev, err := FolderDev(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := NewFolder(FolderSpec{Root: root, Dev: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reserve = func(int64) int64 { return 0 }
+
+	k := tKey(t, "web", "vda.qcow2")
+	secret := filepath.Join(outside, tID, "vda.qcow2")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The link is one level too deep to stay inside: nanocloud/<box>/vm is
+	// three below the root, so four ".." land beside it, at outside.
+	link := filepath.Join(root, "nanocloud", tBox, "vm", "web")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../../outside", link); err != nil {
+		t.Fatal(err)
+	}
+
+	if rc, err := f.Get(ctx, k); err == nil {
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close() //nolint:errcheck // test read
+		t.Errorf("Get followed a link out of the root and read %q", got)
+	}
+	if _, err := f.Put(ctx, k, strings.NewReader("pwned")); err == nil {
+		t.Error("Put through an escaping link succeeded")
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "secret" {
+		t.Errorf("a write went through the link: %q", got)
+	}
+	if err := f.Delete(ctx, k); err == nil {
+		t.Error("Delete through an escaping link succeeded")
+	}
+	if _, err := os.Lstat(secret); err != nil {
+		t.Errorf("Delete removed a file outside the root: %v", err)
+	}
+	if got := tList(t, f, tPrefix(t, "", "")); len(got) != 0 {
+		t.Errorf("List returned %v through an escaping link", got)
+	}
+	if es, _ := os.ReadDir(outside); len(es) != 1 {
+		t.Errorf("outside the root now holds %v", es)
+	}
+}
+
+func TestNewFolder_RefusesBadRoots(t *testing.T) {
+	d := t.TempDir()
+	file := filepath.Join(d, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pool := filepath.Join(d, "pool")
+	if err := os.MkdirAll(filepath.Join(pool, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Each of these would make backups land somewhere they must not, or
+	// somewhere the cwd decides.
+	for name, s := range map[string]FolderSpec{
+		"relative":   {Root: "backups"},
+		"unclean":    {Root: d + "/../" + filepath.Base(d)},
+		"slash":      {Root: "/"},
+		"missing":    {Root: filepath.Join(d, "nope")},
+		"a file":     {Root: file},
+		"the pool":   {Root: pool, Pools: []string{pool}},
+		"in a pool":  {Root: filepath.Join(pool, "sub"), Pools: []string{pool}},
+		"state dir":  {Root: pool, StateDir: pool},
+		"empty root": {},
+	} {
+		if _, err := NewFolder(s); err == nil {
+			t.Errorf("%s: NewFolder accepted %+v", name, s)
+		}
+	}
+	// Beside a pool, or below the state dir, is fine.
+	if _, err := NewFolder(FolderSpec{Root: d, Pools: []string{pool}, StateDir: filepath.Dir(d)}); err != nil {
+		t.Errorf("NewFolder refused a good root: %v", err)
+	}
+}
+
+// A link to a real key must not list twice, and a directory named like a
+// file is not an object.
+func TestFolder_ListSkipsEntriesThatAreNotRegularFiles(t *testing.T) {
+	f, root := newTestFolder(t)
+	good := tKey(t, "web", "vda.qcow2")
+	tPut(t, f, good, "1")
+	dir := filepath.Join(root, "nanocloud", tBox, "vm", "web", tID)
+	if err := os.Symlink("vda.qcow2", filepath.Join(dir, "vdb.qcow2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "vdc.qcow2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gp, _ := good.Path()
+	if got := tList(t, f, tPrefix(t, "", "")); len(got) != 1 || got[0] != gp {
+		t.Errorf("List = %v, want only %s", got, gp)
+	}
+}
