@@ -14,6 +14,7 @@ import (
 
 	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/backup/backuptest"
+	"github.com/nanocloud-io/nanocloud/internal/events"
 )
 
 // lifecycleFixture is the backup fixture over libvirt's test driver, since
@@ -335,6 +336,17 @@ func TestServiceDelete_TheTickDeletesItsBackupsAfterTheDelete(t *testing.T) {
 	// A subject with nothing left is not listed at all.
 	if strings.Contains(f.as(false, http.MethodGet, "/backups", "").Body.String(), `"name":"db"`) {
 		t.Error("a deleted subject with no backups is still listed")
+	}
+	// The feed says that history was deleted, once, without naming it in the text.
+	evs, _ := f.events.Since(0, 100)
+	var said []events.Event
+	for _, e := range evs {
+		if e.Kind == events.KindBackupDeleted {
+			said = append(said, e)
+		}
+	}
+	if len(said) != 1 || said[0].VM != "db" || said[0].Detail != "1 backup" || said[0].Level != events.LevelInfo || strings.Contains(said[0].Message, "db") {
+		t.Fatalf("the feed said %+v about the deleted backups", said)
 	}
 }
 

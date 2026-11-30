@@ -91,7 +91,7 @@ func (s *Server) handleRestore(kind string) http.HandlerFunc {
 		}
 		started, err := s.backups.Restore(r.Context(), kind, name, id, body.Mode)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		reply := struct {
@@ -122,7 +122,7 @@ func (s *Server) handleUndoRestore(kind string) http.HandlerFunc {
 		}
 		job, err := s.backups.UndoRestore(r.Context(), kind, name)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSONStatus(w, http.StatusAccepted, map[string]string{"job": job})
@@ -145,7 +145,7 @@ func (s *Server) handleDropCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.backups.DropCopy(r.Context(), "service", name, db); err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

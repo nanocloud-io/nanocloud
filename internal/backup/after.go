@@ -23,6 +23,7 @@ const (
 	KindInterrupted   = "backup.interrupted"
 	KindRestored      = "backup.restored"
 	KindRestoreFailed = "backup.restore_failed"
+	KindDeleted       = "backup.deleted"
 )
 
 // Event levels, matching the feed's.

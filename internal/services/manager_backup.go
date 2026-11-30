@@ -216,8 +216,8 @@ func (m *Manager) Dump(ctx context.Context, name string, w io.Writer) (backup.Du
 	}
 	return backup.DumpInfo{
 		File: "dump." + t.spec.Ext,
-		// Only what backupValues lets through: nothing secret or generated.
-		Spec:     backup.ServiceSpec{Recipe: t.inst.Recipe, Size: t.inst.Size, Params: t.recipe.backupValues(t.inst.Params)},
+		// Only what BackupParams lets through.
+		Spec:     backup.ServiceSpec{Recipe: t.inst.Recipe, Size: t.inst.Size, Params: t.recipe.BackupParams(t.inst.Params)},
 		Counts:   &counts,
 		Includes: includes,
 		Excludes: excludes,

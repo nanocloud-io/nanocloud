@@ -125,10 +125,20 @@ func (b *backupSystem) run(ctx context.Context) {
 	if b == nil {
 		return
 	}
-	b.recover(ctx)
+	startBackups(ctx, b.recover, b.runner, b.sched)
+}
+
+// loop is something that runs until its context is done.
+type loop interface{ Run(ctx context.Context) }
+
+// startBackups runs sweep to its end, and only then starts the queue and the
+// scheduler, because recovery sweeps destinations and a live job's folder has
+// no manifest yet. It returns when both have stopped.
+func startBackups(ctx context.Context, sweep func(context.Context), queue, sched loop) {
+	sweep(ctx)
 	var wg sync.WaitGroup
-	wg.Go(func() { b.runner.Run(ctx) })
-	b.sched.Run(ctx)
+	wg.Go(func() { queue.Run(ctx) })
+	sched.Run(ctx)
 	wg.Wait()
 }
 

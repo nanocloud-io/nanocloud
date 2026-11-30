@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"testing"
 
 	"github.com/nanocloud-io/nanocloud/internal/backup"
+	"github.com/nanocloud-io/nanocloud/internal/backup/backuptest"
 )
 
 const (
@@ -485,4 +487,60 @@ func TestDropCopy_NeverDropsTheLiveDatabase(t *testing.T) {
 	if err := h.m.DropCopy(context.Background(), "db", "shop"); err == nil || called {
 		t.Fatalf("DropCopy of the live database: err %v, reached the guest %v", err, called)
 	}
+}
+
+// A command sent to a guest is named in a log by what it does, never by its
+// text: the text carries the service's own params, and a recipe edited later
+// may put one in it that is a secret. The value planted is one a command
+// really contains, so a line that quoted the command would carry it.
+func TestSecretsCanary_NoCommandIsLogged(t *testing.T) {
+	c := backuptest.New(t)
+	prev := log.Writer()
+	log.SetOutput(c.Writer("log"))
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	h := readyServices(t, "db")
+	inDB := c.Plant("a param a command is built from")
+	if err := h.store.Update("db", func(i *Instance) { i.Params["user"] = inDB }); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var sent []string
+	inner := h.guest.stream
+	h.guest.stream = func(ip, cmd string, in io.Reader, out io.Writer) error {
+		sent = append(sent, cmd)
+		return inner(ip, cmd, in, out)
+	}
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := h.m.Dump(ctx, "db", io.Discard)
+	must(err)
+	_, _, err = h.m.Free(ctx, "db")
+	must(err)
+	_, err = h.m.Counts(ctx, "db", "app_restored_1202_ab12")
+	must(err)
+	must(h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12", strings.NewReader("x")))
+	must(h.m.Restore(ctx, "db", strings.NewReader("x")))
+	must(h.m.DropCopy(ctx, "db", "app_restored_1202_ab12"))
+	if !strings.Contains(strings.Join(sent, "\n"), inDB) {
+		t.Fatal("no command carried the planted value, so this test proves nothing")
+	}
+
+	// And when a command fails, what is said about it.
+	h.guest.stream = func(string, string, io.Reader, io.Writer) error {
+		return exit(1, "FATAL: pg_dump: server closed the connection")
+	}
+	_, err = h.m.Dump(ctx, "db", io.Discard)
+	c.CaptureString("dump error", fmt.Sprint(err))
+	err = h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12", strings.NewReader("x"))
+	c.CaptureString("restore error", fmt.Sprint(err))
+	evs, _ := h.events.Since(0, 100)
+	b, _ := json.Marshal(evs) //nolint:errcheck // plain structs marshal
+	c.Capture("events", b)
+	c.Check()
 }

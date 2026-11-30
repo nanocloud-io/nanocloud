@@ -72,6 +72,12 @@ func (r Recipe) backupValues(params map[string]string) map[string]string {
 	return values
 }
 
+// BackupParams is what a backup may record of an instance's params: nothing
+// secret or generated.
+func (r Recipe) BackupParams(params map[string]string) map[string]string {
+	return r.backupValues(params)
+}
+
 // RenderBackup renders one of the recipe's backup templates over params,
 // which may include secrets: those are dropped, so a template naming one
 // fails instead of putting it on a command line. db is the copy's name for

@@ -4,6 +4,7 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"sort"
 )
 
@@ -68,6 +69,15 @@ func (d *Desk) DeleteSubject(ctx context.Context, kind, name string) (DeleteResu
 		if failed {
 			res.Left = append(res.Left, n)
 		}
+	}
+	if res.Deleted > 0 {
+		// The feed is the audit trail: it must say that history was deleted,
+		// even when a destination kept some of it.
+		noun := "backups"
+		if res.Deleted == 1 {
+			noun = "backup"
+		}
+		d.r.emit(LevelInfo, KindDeleted, name, "backups were deleted", fmt.Sprintf("%d %s", res.Deleted, noun))
 	}
 	if len(res.Left) > 0 {
 		return res, nil

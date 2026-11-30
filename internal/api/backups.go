@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -37,6 +38,9 @@ type Backups interface {
 	DeleteSubject(ctx context.Context, kind, name string) (backup.DeleteResult, error)
 	Jobs() []backup.Job
 	Cancel(id string) error
+	// Redact returns s without any secret the box holds, for log lines that
+	// quote an error from a destination.
+	Redact(s string) string
 }
 
 // backupRoutes registers the destination routes. Every one that changes a
@@ -119,9 +123,21 @@ func cleanFolder(w http.ResponseWriter, path string) (string, bool) {
 	return filepath.Clean(path), true
 }
 
+// logBackup logs a line that may quote what a destination said, with every
+// secret the box holds taken out of it first.
+func (s *Server) logBackup(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	if s.backups != nil {
+		line = s.backups.Redact(line)
+	} else {
+		line = backup.NewRedactor().String(line)
+	}
+	log.Print(line)
+}
+
 // writeBackupError maps what the backup system said to a status. Anything it
 // does not recognise is logged and answered without its text.
-func writeBackupError(w http.ResponseWriter, err error) {
+func (s *Server) writeBackupError(w http.ResponseWriter, err error) {
 	var refused backup.FolderRefused
 	var inUse *backup.InUseError
 	var refusedPolicy backup.PolicyRefused
@@ -149,7 +165,7 @@ func writeBackupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, backup.ErrDestUnknown):
 		http.Error(w, "there is no destination of that name", http.StatusNotFound)
 	default:
-		log.Printf("backups: %v", err)
+		s.logBackup("backups: %v", err)
 		http.Error(w, "the backup settings could not be read or saved; see the daemon's log", http.StatusInternalServerError)
 	}
 }
@@ -157,7 +173,7 @@ func writeBackupError(w http.ResponseWriter, err error) {
 func (s *Server) handleDestinationList(w http.ResponseWriter, r *http.Request) {
 	list, err := s.backups.List(r.Context())
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"destinations": nonNil(list)})
@@ -187,7 +203,7 @@ func (s *Server) handleDestinationAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.backups.SaveFolder(r.Context(), b.Name, path, true)
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	writeJSONStatus(w, http.StatusCreated, v)
@@ -210,7 +226,7 @@ func (s *Server) handleDestinationEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.backups.SaveFolder(r.Context(), r.PathValue("name"), path, false)
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	writeJSON(w, v)
@@ -220,7 +236,7 @@ func (s *Server) handleDestinationEdit(w http.ResponseWriter, r *http.Request) {
 // backups in it are never touched.
 func (s *Server) handleDestinationRemove(w http.ResponseWriter, r *http.Request) {
 	if err := s.backups.Remove(r.PathValue("name")); err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -254,7 +270,7 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 		res, err = s.backups.TestFolder(r.Context(), path)
 	}
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	writeJSON(w, res)
@@ -278,7 +294,7 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any, fields string) 
 func (s *Server) handlePolicyList(w http.ResponseWriter, _ *http.Request) {
 	list, err := s.backups.Policies()
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"policies": nonNil(list)})
@@ -303,7 +319,7 @@ func (s *Server) handlePolicySet(kind string) http.HandlerFunc {
 		}
 		v, err := s.backups.SetPolicy(kind, name, p)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSON(w, v)
@@ -313,7 +329,7 @@ func (s *Server) handlePolicySet(kind string) http.HandlerFunc {
 func (s *Server) handlePolicyRemove(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := s.backups.RemovePolicy(kind, r.PathValue("name")); err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -332,7 +348,7 @@ func (s *Server) handlePolicyPause(kind string) http.HandlerFunc {
 		}
 		v, err := s.backups.PausePolicy(kind, r.PathValue("name"), b.Paused)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSON(w, v)
@@ -365,7 +381,7 @@ func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
 	now := s.clock()
 	runs, err := backup.Upcoming(b.When, now, now.Location(), previewRuns)
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	type run struct {

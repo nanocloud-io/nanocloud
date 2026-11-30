@@ -100,6 +100,48 @@ func TestDesk_DeleteSubject_TheManifestGoesFirst(t *testing.T) {
 	}
 }
 
+// Whoever reads the feed later must be able to tell that history was deleted,
+// when, and how much; a delete that took nothing is not history.
+func TestDesk_DeleteSubject_SaysHistoryWasDeleted(t *testing.T) {
+	g := newRig(t, okDump)
+	g.start()
+	for range 2 {
+		if j := g.wait(g.submit("service", "gone", 0)); j.State != JobSucceeded {
+			t.Fatal(j.Error)
+		}
+	}
+	d := g.desk(t)
+	before := len(g.ev.all())
+
+	if _, err := d.DeleteSubject(context.Background(), "service", "nothing-here"); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.ev.all()[before:]; len(got) != 0 {
+		t.Fatalf("deleting nothing announced %+v", got)
+	}
+
+	g.mem.Unreachable(true)
+	if res, err := d.DeleteSubject(context.Background(), "service", "gone"); err != nil || res.Deleted != 0 {
+		t.Fatalf("an unreachable destination: %+v, %v", res, err)
+	}
+	if got := g.ev.all()[before:]; len(got) != 0 {
+		t.Fatalf("a delete that could not reach anything announced %+v", got)
+	}
+	g.mem.Unreachable(false)
+
+	if res, err := d.DeleteSubject(context.Background(), "service", "gone"); err != nil || res.Deleted != 2 {
+		t.Fatalf("delete = %+v, %v", res, err)
+	}
+	got := g.ev.all()[before:]
+	if len(got) != 1 {
+		t.Fatalf("a delete of two backups announced %+v", got)
+	}
+	e := got[0]
+	if e.Kind != KindDeleted || e.Level != LevelInfo || e.Subject != "gone" || e.Detail != "2 backups" || strings.Contains(e.Message, "gone") {
+		t.Fatalf("event = %+v", e)
+	}
+}
+
 func TestDesk_DeleteSubject_AnUnreachableDestinationKeepsEverything(t *testing.T) {
 	g := newRig(t, okDump)
 	g.start()

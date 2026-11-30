@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"strconv"
@@ -118,7 +117,7 @@ func (s *Server) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 	if pol != nil {
 		pv, perr := s.backups.SetPolicy("service", v.Name, *pol)
 		if perr != nil {
-			log.Printf("backups: the schedule of new service %q was not saved: %v", v.Name, perr)
+			s.logBackup("backups: the schedule of new service %q was not saved: %v", v.Name, perr)
 			out.BackupError = "The service was created, but its backup schedule could not be saved. Set it up in Backups."
 		} else {
 			out.BackupPolicy = &pv
@@ -158,7 +157,7 @@ func (s *Server) checkCreateBackup(w http.ResponseWriter, r *http.Request, req s
 		return nil, false
 	}
 	if err := s.backups.CheckPolicy("service", name, pol); err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return nil, false
 	}
 	return &pol, true
@@ -218,7 +217,7 @@ func (s *Server) handleServiceDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, backup.ErrBusy):
 		out["backups_problem"] = "A backup of it is still running, so its backups were kept."
 	case err != nil:
-		log.Printf("backups: deleting the backups of deleted service %q: %v", name, err)
+		s.logBackup("backups: deleting the backups of deleted service %q: %v", name, err)
 		out["backups_problem"] = "Its backups could not all be deleted; see the daemon's log."
 	case len(res.Left) > 0:
 		out["backups_problem"] = "Its backups on " + strings.Join(res.Left, ", ") + " could not be reached or deleted, and were kept."

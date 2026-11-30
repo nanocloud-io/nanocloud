@@ -49,6 +49,7 @@ const (
 	KindBackupInterrupted   = "backup.interrupted"
 	KindBackupRestored      = "backup.restored"
 	KindBackupRestoreFailed = "backup.restore_failed"
+	KindBackupDeleted       = "backup.deleted"
 )
 
 // Event is one entry in the feed. Seq and At are assigned by Append. Message

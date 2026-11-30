@@ -22,6 +22,7 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/events"
 	"github.com/nanocloud-io/nanocloud/internal/hypervisor"
 	"github.com/nanocloud-io/nanocloud/internal/services"
+	"github.com/nanocloud-io/nanocloud/internal/settings"
 	"github.com/nanocloud-io/nanocloud/internal/template"
 )
 
@@ -38,6 +39,8 @@ type backupFixture struct {
 	session string
 	bearer  string
 	events  *events.Ring
+	// authFile is where the login and the tokens are kept, hashed.
+	authFile string
 }
 
 func localDisk(dir string) backup.Evidence {
@@ -65,7 +68,10 @@ func newBackupFixtureAt(t *testing.T, probe func(string) backup.Evidence, now fu
 // newBackupFixtureWith also gives the server a hypervisor, when vmm is not nil.
 // The runner is running, over fakes that stand in for the guests, and the
 // services manager holds a Postgres called "db" and an S3 called "files".
-func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now func() time.Time, vmm hypervisor.Backend) backupFixture {
+//
+// wrap, when given, puts something in front of the desk the server uses, so a
+// test can make the backup system fail where a real one would.
+func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now func() time.Time, vmm hypervisor.Backend, wrap ...func(*backup.Desk) api.Backups) backupFixture {
 	t.Helper()
 	dir, pool := t.TempDir(), t.TempDir()
 	store, err := backup.Open(filepath.Join(dir, "backups.json"))
@@ -120,18 +126,27 @@ func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now 
 	if vmm == nil {
 		vmm = disconnectedManager()
 	}
-	authStore := auth.New(filepath.Join(t.TempDir(), "auth.json"))
+	authFile := filepath.Join(t.TempDir(), "auth.json")
+	authStore := auth.New(authFile)
 	if err = authStore.SetPassword(testPassword); err != nil {
 		t.Fatal(err)
 	}
-	srv := api.New(api.Deps{WebFS: minimalWebFS(), Cfg: &config.Config{}, Auth: authStore, Backups: desk, Events: ring, Now: now,
-		Services: mgr, VMManager: vmm, Templates: template.New(filepath.Join(t.TempDir(), "templates.json"))})
+	prefs, err := settings.Open(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backups api.Backups = desk
+	if len(wrap) > 0 {
+		backups = wrap[0](desk)
+	}
+	srv := api.New(api.Deps{WebFS: minimalWebFS(), Cfg: &config.Config{}, Auth: authStore, Backups: backups, Events: ring, Now: now,
+		Services: mgr, VMManager: vmm, Settings: prefs, Templates: template.New(filepath.Join(t.TempDir(), "templates.json"))})
 	token, _, err := authStore.CreateToken("ci")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return backupFixture{srv: srv, store: store, mem: mem, runner: runner, dumper: dumper, rs: rs, rp: rp, dir: dir, pool: pool,
-		session: login(t, srv), bearer: "Authorization: Bearer " + token, events: ring}
+		session: login(t, srv), bearer: "Authorization: Bearer " + token, events: ring, authFile: authFile}
 }
 
 func (f backupFixture) as(session bool, method, path, body string) *httptest.ResponseRecorder {

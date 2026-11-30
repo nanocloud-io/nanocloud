@@ -495,13 +495,17 @@ func cmdDoctor(args []string) {
 	cfgPath := fset.String("config", config.DefaultPath, "path to config.yaml")
 	_ = fset.Parse(args)
 
-	libvirtURI := defaultLibvirtURI
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.LibvirtURI != "" {
-		libvirtURI = cfg.LibvirtURI
+	libvirtURI, metadata := defaultLibvirtURI, defaultMetadataPath
+	if cfg, err := config.Load(*cfgPath); err == nil {
+		if cfg.LibvirtURI != "" {
+			libvirtURI = cfg.LibvirtURI
+		}
+		metadata = metadataPathFor(cfg)
 	}
 
 	fmt.Println("Nano Cloud host readiness:")
-	if !install.PrintChecks(install.RunChecks(libvirtURI)) {
+	checks := append(install.RunChecks(libvirtURI), install.BackupsCheck(filepath.Join(filepath.Dir(metadata), "backups.json")))
+	if !install.PrintChecks(checks) {
 		os.Exit(1)
 	}
 }

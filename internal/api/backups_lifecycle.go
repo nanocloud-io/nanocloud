@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"time"
@@ -37,7 +36,7 @@ func (s *Server) dropPolicy(kind, name string) {
 		return
 	}
 	if err := s.backups.RemovePolicy(kind, name); err != nil && !errors.Is(err, backup.ErrPolicyUnknown) {
-		log.Printf("backups: the schedule of deleted %s %q was not removed: %v", kind, name, err)
+		s.logBackup("backups: the schedule of deleted %s %q was not removed: %v", kind, name, err)
 	}
 }
 
@@ -85,7 +84,7 @@ func (s *Server) handleBackupProposal(w http.ResponseWriter, r *http.Request) {
 	}
 	dests, err := s.backups.List(r.Context())
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	p := backup.Proposed()
@@ -102,7 +101,7 @@ func (s *Server) handleBackupProposal(w http.ResponseWriter, r *http.Request) {
 	pr.Timezone, pr.UTCOffsetSeconds = zoneOf(now)
 	runs, err := backup.Upcoming(p.When, now, now.Location(), 1)
 	if err != nil || len(runs) == 0 {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	pr.FirstRun, pr.FirstRunUnix = runs[0].At.In(now.Location()).Format(time.RFC3339), runs[0].At.Unix()

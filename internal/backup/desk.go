@@ -187,6 +187,17 @@ func (d *Desk) view(ctx context.Context, dest Destination, destName string, st S
 	return v, nil
 }
 
+// Redact is s without any secret this box holds, for the HTTP layer's log
+// lines. When the store cannot be read it still removes what has the shape of
+// a URL credential.
+func (d *Desk) Redact(s string) string {
+	red := NewRedactor()
+	if st, err := d.cfg.Store.Load(); err == nil {
+		red.Seed(st)
+	}
+	return red.String(s)
+}
+
 func (d *Desk) redactor(st State) *Redactor {
 	red := NewRedactor()
 	red.Seed(st)

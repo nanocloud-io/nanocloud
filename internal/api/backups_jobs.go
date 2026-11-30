@@ -84,12 +84,12 @@ func (s *Server) handleBackupOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	subs, err := s.backups.Subjects(r.Context(), known)
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	dests, err := s.backups.List(r.Context())
 	if err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	isVM := map[string]bool{}
@@ -128,7 +128,7 @@ func (s *Server) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.backups.Cancel(id); err != nil {
-		writeBackupError(w, err)
+		s.writeBackupError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -145,7 +145,7 @@ func (s *Server) handleBackupsOf(kind string) http.HandlerFunc {
 		}
 		list, err := s.backups.BackupsOf(r.Context(), kind, name)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSON(w, list)
@@ -195,7 +195,7 @@ func (s *Server) handleBackupNow(kind string) http.HandlerFunc {
 		}
 		id, err := s.backups.BackupNow(r.Context(), kind, name, body.Destination)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSONStatus(w, http.StatusAccepted, map[string]string{"job": id})
@@ -220,7 +220,7 @@ func (s *Server) handleVerify(kind string) http.HandlerFunc {
 		}
 		job, err := s.backups.Verify(r.Context(), kind, name, id)
 		if err != nil {
-			writeBackupError(w, err)
+			s.writeBackupError(w, err)
 			return
 		}
 		writeJSONStatus(w, http.StatusAccepted, map[string]string{"job": job})

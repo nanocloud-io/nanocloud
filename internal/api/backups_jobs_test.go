@@ -18,13 +18,35 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/backup/backuptest"
 )
 
+// calls is every request a fake was given, worded as the command it stands in
+// for would be, so a test can read what was asked of the guest.
+type calls struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (c *calls) note(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.list = append(c.list, fmt.Sprintf(format, args...))
+}
+
+func (c *calls) all() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.list, "\n")
+}
+
 // fakeDumper stands in for the guests. It writes a little, then waits for
 // release when held, so a job can be caught mid-run.
 type fakeDumper struct {
+	calls
 	mu   sync.Mutex
 	gate chan struct{}
 	err  error
 	text string
+	// spec, when set, describes each dump instead of the fixed one.
+	spec func(service string) backup.ServiceSpec
 }
 
 func newFakeDumper() *fakeDumper { return &fakeDumper{} }
@@ -58,9 +80,10 @@ func (d *fakeDumper) say(text string) {
 	d.text = text
 }
 
-func (d *fakeDumper) Dump(ctx context.Context, _ string, w io.Writer) (backup.DumpInfo, error) {
+func (d *fakeDumper) Dump(ctx context.Context, service string, w io.Writer) (backup.DumpInfo, error) {
+	d.note("dump %s", service)
 	d.mu.Lock()
-	gate, err, text := d.gate, d.err, d.text
+	gate, err, text, spec := d.gate, d.err, d.text, d.spec
 	d.mu.Unlock()
 	if text == "" {
 		text = "PGDMP-bytes"
@@ -78,33 +101,42 @@ func (d *fakeDumper) Dump(ctx context.Context, _ string, w io.Writer) (backup.Du
 	if err != nil {
 		return backup.DumpInfo{}, err
 	}
-	return backup.DumpInfo{File: "dump.pgdump",
+	info := backup.DumpInfo{File: "dump.pgdump",
 		Spec:   backup.ServiceSpec{Recipe: "postgres", Size: "small", Params: map[string]string{"database": "app"}},
-		Counts: &backup.Counts{Tables: 3, RowsEstimate: 120}}, nil
+		Counts: &backup.Counts{Tables: 3, RowsEstimate: 120}}
+	if spec != nil {
+		info.Spec = spec(service)
+	}
+	return info, nil
 }
 
 // fakeRestorer is the guest's scratch databases: it keeps the names it was
 // asked to create and to drop.
 type fakeRestorer struct {
+	calls
 	mu      sync.Mutex
 	copies  []string
 	dropped []string
 }
 
-func (*fakeRestorer) Free(context.Context, string) (int64, int64, error) {
+func (f *fakeRestorer) Free(_ context.Context, service string) (int64, int64, error) {
+	f.note("free %s", service)
 	return 1 << 30, 1 << 20, nil
 }
-func (f *fakeRestorer) RestoreCopy(_ context.Context, _, db string, r io.Reader) error {
+func (f *fakeRestorer) RestoreCopy(_ context.Context, service, db string, r io.Reader) error {
+	f.note("restore-copy %s %s", service, db)
 	f.mu.Lock()
 	f.copies = append(f.copies, db)
 	f.mu.Unlock()
 	_, err := io.Copy(io.Discard, r)
 	return err
 }
-func (*fakeRestorer) Counts(context.Context, string, string) (backup.Counts, error) {
+func (f *fakeRestorer) Counts(_ context.Context, service, db string) (backup.Counts, error) {
+	f.note("count %s %s", service, db)
 	return backup.Counts{Tables: 3, RowsEstimate: 120}, nil
 }
-func (f *fakeRestorer) DropCopy(_ context.Context, _, db string) error {
+func (f *fakeRestorer) DropCopy(_ context.Context, service, db string) error {
+	f.note("drop-copy %s %s", service, db)
 	f.mu.Lock()
 	f.dropped = append(f.dropped, db)
 	f.mu.Unlock()
@@ -113,13 +145,15 @@ func (f *fakeRestorer) DropCopy(_ context.Context, _, db string) error {
 
 // fakeReplacer is the live database: it keeps every dump put in its place.
 type fakeReplacer struct {
+	calls
 	mu    sync.Mutex
 	swaps bool
 	err   error
 	got   []string
 }
 
-func (f *fakeReplacer) Restore(_ context.Context, _ string, r io.Reader) error {
+func (f *fakeReplacer) Restore(_ context.Context, service string, r io.Reader) error {
+	f.note("restore %s", service)
 	b, err := io.ReadAll(r)
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -56,6 +56,7 @@ func TestBackupEvents_SubjectGoesInTheChipNotTheMessage(t *testing.T) {
 		{backup.KindInterrupted, events.KindBackupInterrupted},
 		{backup.KindRestored, events.KindBackupRestored},
 		{backup.KindRestoreFailed, events.KindBackupRestoreFailed},
+		{backup.KindDeleted, events.KindBackupDeleted},
 	} {
 		ring := events.New(4)
 		backupEvents(ring)(backup.Event{Level: backup.LevelWarn, Kind: k.backup, Subject: "orders-db", Message: "backup failed (attempt 1/3)", Detail: "disk full"})
@@ -137,7 +138,7 @@ func TestBackups_RunStopsWithItsContext(t *testing.T) {
 	go func() { b.run(ctx); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("run did not return after its context ended")
 	}
 }
@@ -169,5 +170,44 @@ func TestBackups_TheRunnerCanReplaceADatabase(t *testing.T) {
 		RestoreID: "20261202T040000Z-ab12", Mode: backup.ModeReplace, Dest: backup.NewMemDestination(backup.Placement{Level: 1}), DestName: "mem"})
 	if err != nil {
 		t.Fatalf("a replace was refused: %v", err)
+	}
+}
+
+// started reports that it ran, and then runs until its context is done.
+type started struct {
+	name string
+	said chan<- string
+}
+
+func (s started) Run(ctx context.Context) {
+	s.said <- s.name
+	<-ctx.Done()
+}
+
+// Recovery sweeps destinations and removes folders that have no manifest, so a
+// job that is already running would lose the folder it is writing. Nothing may
+// start before it is done.
+func TestStartBackups_RecoversBeforeAnythingRuns(t *testing.T) {
+	said := make(chan string, 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		startBackups(ctx, func(context.Context) { said <- "recover" }, started{"queue", said}, started{"scheduler", said})
+		close(done)
+	}()
+
+	var order []string
+	for range 3 {
+		select {
+		case s := <-said:
+			order = append(order, s)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("only %v had started", order)
+		}
+	}
+	cancel()
+	<-done
+	if order[0] != "recover" {
+		t.Fatalf("started in the order %v: recovery must come first", order)
 	}
 }
