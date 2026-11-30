@@ -47,3 +47,80 @@ outputs:
   - {id: url, label: Connection URL, value: "postgres://{{.user}}:{{.password}}@{{.addr_db}}/{{.database}}", secret: true}
   - {id: psql, label: Connect with psql, value: "psql \"postgres://{{.user}}:{{.password}}@{{.addr_db}}/{{.database}}\"", secret: true}
   - {id: host, label: Host, value: "{{.addr_db}}"}
+# Each command is a bash script run on the VM as the login user. Postgres is
+# reached as the postgres system user, so no password is on any command line.
+backup:
+  ext: pgdump
+  includes: "The {{.database}} database: its tables, rows, indexes, views, sequences, functions and extensions."
+  excludes: "Users and passwords, other databases on this server, server settings and anything else on the machine."
+  dump: |
+    sudo -n runuser -u postgres -- pg_dump --format=custom --dbname={{.database}}
+  # --role only sets who owns what: a tampered archive can leave it, so the
+  # signature check before any restore is the defence, not this flag. The
+  # copy needs -O or the restore cannot create anything in it.
+  restore_copy: |
+    pg() { sudo -n runuser -u postgres -- "$@"; }
+    pg createdb -O {{.user}} {{.db}} || exit
+    err=$(pg pg_restore --no-owner --no-privileges --role={{.user}} --dbname={{.db}} 2>&1)
+    rc=$?
+    if [ $rc -ne 0 ]; then
+      printf '%s\n' "$err" >&2
+      bad=$(printf '%s\n' "$err" | grep -c '^pg_restore: error:')
+      ext=$(printf '%s\n' "$err" | grep -cE 'ERROR:  (permission denied to create extension|extension) "')
+      # Only extensions failing means the data is all there; exit 3 says so.
+      if [ "$ext" -eq 0 ] || [ "$ext" -ne "$bad" ]; then
+        pg dropdb --if-exists --force {{.db}}
+        exit $rc
+      fi
+      rc=3
+    fi
+    exit $rc
+  # Restore into a scratch database first, then swap by rename. Connections
+  # are refused before they are terminated, or an app that reconnects fast
+  # keeps the rename from running.
+  restore: |
+    pg() { sudo -n runuser -u postgres -- "$@"; }
+    sql() { pg psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "$1"; }
+    live={{.database}}
+    new=${live}_restoring
+    old=${live}_before_restore
+    [ ${#live} -le 40 ] || { echo "the database name is too long to replace" >&2; exit 2; }
+    pg dropdb --if-exists --force "$new" || exit
+    pg createdb -O {{.user}} "$new" || exit
+    err=$(pg pg_restore --no-owner --no-privileges --role={{.user}} --dbname="$new" 2>&1)
+    rc=$?
+    if [ $rc -ne 0 ]; then
+      printf '%s\n' "$err" >&2
+      bad=$(printf '%s\n' "$err" | grep -c '^pg_restore: error:')
+      ext=$(printf '%s\n' "$err" | grep -cE 'ERROR:  (permission denied to create extension|extension) "')
+      if [ "$ext" -eq 0 ] || [ "$ext" -ne "$bad" ]; then
+        pg dropdb --if-exists --force "$new"
+        exit $rc
+      fi
+      rc=3
+    fi
+    moved=0
+    undo() {
+      if [ $moved = 1 ]; then sql "ALTER DATABASE \"$old\" RENAME TO \"$live\""; fi
+      sql "ALTER DATABASE \"$live\" ALLOW_CONNECTIONS true"
+      pg dropdb --if-exists --force "$new"
+    }
+    sql "ALTER DATABASE \"$live\" ALLOW_CONNECTIONS false" || { pg dropdb --if-exists --force "$new"; exit 1; }
+    sql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$live' AND pid <> pg_backend_pid()" >/dev/null || { undo; exit 1; }
+    sql "ALTER DATABASE \"$live\" RENAME TO \"$old\"" || { undo; exit 1; }
+    moved=1
+    sql "ALTER DATABASE \"$new\" RENAME TO \"$live\"" || { undo; exit 1; }
+    sql "DROP DATABASE \"$old\" WITH (FORCE)" || echo "could not remove $old" >&2
+    exit $rc
+  drop_copy: |
+    sudo -n runuser -u postgres -- dropdb --if-exists --force {{.db}}
+  # reltuples is -1 until a table with no index is analyzed, and n_live_tup
+  # starts again at 0 after a crash, so the larger of the two is the estimate.
+  count: |
+    sudo -n runuser -u postgres -- psql -X -tA -F ' ' -d {{.db}} -c "SELECT count(*), COALESCE(sum(GREATEST(c.reltuples::bigint, s.n_live_tup, 0)), 0)::bigint FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid"
+  # A scratch copy plus its WAL takes about 1.15 times the database.
+  free: |
+    set -o pipefail
+    free=$(sudo -n df -B1 --output=avail /var/lib/postgresql | tail -n 1 | tr -d ' ')
+    size=$(sudo -n runuser -u postgres -- psql -X -tA -d {{.database}} -c 'SELECT pg_database_size(current_database())')
+    echo "$free $((size * 115 / 100))"

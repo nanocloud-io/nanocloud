@@ -45,3 +45,50 @@ outputs:
   - {id: url, label: Connection URL, value: "mysql://{{.user}}:{{.password}}@{{.addr_db}}/{{.database}}", secret: true}
   - {id: cli, label: Connect with mysql, value: "mysql --protocol=tcp -h {{.host_db}} -P {{.port_db}} -u {{.user}} -p'{{.password}}' {{.database}}", secret: true}
   - {id: host, label: Host, value: "{{.addr_db}}"}
+# Each command is a bash script run on the VM as the login user. MySQL is
+# reached as root over its socket, so no password is on any command line.
+backup:
+  ext: sql.gz
+  includes: "The {{.database}} database: its tables, rows, indexes, views, triggers, stored routines and events."
+  excludes: "Users and grants, other databases on this server, server settings and anything else on the machine."
+  # --routines and --events are off by default and would be missing without
+  # a word. A failing mysqldump must fail the pipe, and the trailer is only
+  # written by a dump that ran to the end.
+  dump: |
+    set -o pipefail
+    sudo -n mysqldump --single-transaction --routines --triggers --events {{.database}} \
+      | awk '{ print } /^-- Dump completed/ { ok = 1 } END { exit !ok }' \
+      | gzip
+  # No rename swap: it fails across schemas once a table has a trigger. The
+  # database is empty from the DROP until the restore ends. The restore runs
+  # as root, since the service's user may not create routines.
+  restore: |
+    set -o pipefail
+    sudo -n mysql -e 'DROP DATABASE IF EXISTS `{{.database}}`; CREATE DATABASE `{{.database}}`' || exit
+    gunzip -c | sudo -n mysql {{.database}}
+  # sql_log_bin=0: a 1 GB restore otherwise writes about 0.9 GB of binary log
+  # that stays for a month. The grant is literal because `_` and `*` in a
+  # grant name are not what they look like, and DropCopy revokes it.
+  restore_copy: |
+    set -o pipefail
+    my() { sudo -n mysql "$@"; }
+    my -e 'CREATE DATABASE `{{.db}}`' || exit
+    rc=0
+    gunzip -c | my --init-command="SET sql_log_bin=0" {{.db}} || rc=$?
+    if [ $rc -eq 0 ]; then my -e 'GRANT ALL PRIVILEGES ON `{{.db}}`.* TO "{{.user}}"@"%"' || rc=$?; fi
+    if [ $rc -ne 0 ]; then my -e 'DROP DATABASE IF EXISTS `{{.db}}`'; fi
+    exit $rc
+  # DROP DATABASE keeps the grant, and a later copy of the same name would
+  # inherit it. ERROR 1141 is a grant that was never there.
+  drop_copy: |
+    out=$(sudo -n mysql -e 'REVOKE ALL PRIVILEGES ON `{{.db}}`.* FROM "{{.user}}"@"%"' 2>&1) || case $out in *"ERROR 1141"*) ;; *) echo "$out" >&2; exit 1;; esac
+    sudo -n mysql -e 'DROP DATABASE IF EXISTS `{{.db}}`'
+  # The server caches table statistics for a day unless told not to.
+  count: |
+    sudo -n mysql -N -B -e "SET SESSION information_schema_stats_expiry = 0; SELECT COUNT(*), COALESCE(SUM(TABLE_ROWS), 0) FROM information_schema.tables WHERE TABLE_SCHEMA = '{{.db}}' AND TABLE_TYPE = 'BASE TABLE'"
+  # With the binary log off for the restore, a scratch copy takes about 1.1 times the database.
+  free: |
+    set -o pipefail
+    free=$(sudo -n df -B1 --output=avail /var/lib/mysql | tail -n 1 | tr -d ' ')
+    size=$(sudo -n mysql -N -B -e "SET SESSION information_schema_stats_expiry = 0; SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.tables WHERE TABLE_SCHEMA = '{{.database}}'")
+    echo "$free $((size * 110 / 100))"
