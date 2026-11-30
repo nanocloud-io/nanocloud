@@ -1,0 +1,495 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/nanocloud-io/nanocloud/internal/storage"
+)
+
+// workers is how many jobs run at once. The host's disks and the guests'
+// memory are shared, so a second dump slows every other one down, and the
+// order in which jobs start is the only scheduling there is.
+const workers = 1
+
+const (
+	cleanupTimeout = time.Minute
+	// keepJobs is how many finished jobs Jobs still reports.
+	keepJobs = 50
+)
+
+// ErrNoJob is returned for a job id that is unknown or already finished.
+var ErrNoJob = errors.New("backup: no such job, or it already finished")
+
+// Config is what a Runner needs. Nothing in it changes after New.
+type Config struct {
+	Store *Store
+	// StagingDir is <state>/backups/.staging; each job gets a directory in it.
+	StagingDir string
+	Dumper     Dumper
+	// Redactor scrubs every log line and recorded error. It is seeded from
+	// the store before each job; nil means a new one.
+	Redactor *Redactor
+	// Hostname and Version are provenance written into manifests.
+	Hostname string
+	Version  string
+	Now      func() time.Time
+	// Timeout replaces DumpTimeout, for tests.
+	Timeout time.Duration
+}
+
+// Runner runs backup jobs one at a time. It never starts or stops a VM: the
+// reconcile loop owns power state, and a backup works on a subject as it is.
+//
+// Call nothing that sweeps a destination, such as Folder.Sweep, while a job
+// runs: a live job's folder has no manifest yet and would be taken for a
+// dead one's.
+type Runner struct {
+	cfg Config
+	red *Redactor
+
+	mu   sync.Mutex // guards everything below, and is cond's lock
+	cond *sync.Cond
+	jobs []*job // oldest first
+	seq  int
+}
+
+// New returns a Runner; start it with Run.
+func New(cfg Config) (*Runner, error) {
+	if cfg.Store == nil || cfg.StagingDir == "" || cfg.Dumper == nil {
+		return nil, errors.New("backup: runner needs a store, a staging directory and a dumper")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Redactor == nil {
+		cfg.Redactor = NewRedactor()
+	}
+	r := &Runner{cfg: cfg, red: cfg.Redactor}
+	r.cond = sync.NewCond(&r.mu)
+	return r, nil
+}
+
+func (r *Runner) logf(format string, args ...any) {
+	log.Print(r.red.String(fmt.Sprintf(format, args...)))
+}
+
+// Submit queues a backup and returns its job id.
+func (r *Runner) Submit(req Request) (string, error) {
+	if err := CheckName(req.Kind, req.Subject); err != nil {
+		return "", err
+	}
+	if req.Dest == nil {
+		return "", errors.New("backup: a backup needs a destination")
+	}
+	// Encryption comes with the first off-site destination; until it exists a
+	// plaintext copy must not leave the box.
+	if req.Dest.Locate().NonLocal {
+		return "", errors.New("backup: backups to another device are not available yet, because they must be encrypted")
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:]) // never fails since Go 1.24
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	j := &job{req: req, seq: r.seq}
+	j.ID = "j-" + hex.EncodeToString(b[:])
+	j.Kind, j.Subject, j.Trigger = req.Kind, req.Subject, req.Trigger
+	j.State, j.Steps = JobQueued, []string{StepDump, StepUpload, StepSign, StepCommit}
+	j.QueuedUnix = r.cfg.Now().Unix()
+	r.jobs = append(r.jobs, j)
+	r.trim()
+	r.cond.Broadcast()
+	return j.ID, nil
+}
+
+// trim forgets the oldest finished jobs beyond keepJobs. The caller holds mu.
+func (r *Runner) trim() {
+	done := 0
+	for _, j := range r.jobs {
+		if j.State != JobQueued && j.State != JobRunning {
+			done++
+		}
+	}
+	kept := r.jobs[:0]
+	for _, j := range r.jobs {
+		if done > keepJobs && j.State != JobQueued && j.State != JobRunning {
+			done--
+			continue
+		}
+		kept = append(kept, j)
+	}
+	r.jobs = kept
+}
+
+// Jobs returns every job the runner still knows, oldest first.
+func (r *Runner) Jobs() []Job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Job, len(r.jobs))
+	for i, j := range r.jobs {
+		out[i] = j.snapshot()
+	}
+	return out
+}
+
+// Cancel stops a job: a queued one never runs, a running one is aborted and
+// cleaned up. Cancelling returns at once; Wait for the result.
+func (r *Runner) Cancel(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, j := range r.jobs {
+		if j.ID != id {
+			continue
+		}
+		switch j.State {
+		case JobQueued:
+			j.State, j.Error = JobCancelled, "cancelled"
+			j.FinishedUnix = r.cfg.Now().Unix()
+			r.cond.Broadcast()
+			return nil
+		case JobRunning:
+			j.stop()
+			return nil
+		}
+	}
+	return ErrNoJob
+}
+
+// Wait blocks until the job has finished and returns it.
+func (r *Runner) Wait(ctx context.Context, id string) (Job, error) {
+	defer context.AfterFunc(ctx, r.wake)()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		found := false
+		for _, j := range r.jobs {
+			if j.ID == id {
+				found = true
+				if j.State != JobQueued && j.State != JobRunning {
+					return j.snapshot(), nil
+				}
+			}
+		}
+		if !found {
+			return Job{}, ErrNoJob
+		}
+		if err := ctx.Err(); err != nil {
+			return Job{}, err
+		}
+		r.cond.Wait()
+	}
+}
+
+func (r *Runner) wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cond.Broadcast()
+}
+
+// Run works through the queue until ctx is done, then returns once the job in
+// progress has been aborted and cleaned up.
+func (r *Runner) Run(ctx context.Context) {
+	defer context.AfterFunc(ctx, r.wake)()
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for j := r.next(ctx); j != nil; j = r.next(ctx) {
+				r.execute(j)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// next blocks for the job that should run next and marks it running; nil
+// means ctx is done.
+func (r *Runner) next(ctx context.Context) *job {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for ctx.Err() == nil {
+		var best *job
+		for _, j := range r.jobs {
+			if j.State == JobQueued && (best == nil || j.before(best)) {
+				best = j
+			}
+		}
+		if best != nil {
+			timeout := r.cfg.Timeout
+			if timeout == 0 {
+				timeout = DumpTimeout
+			}
+			// Created here, under the lock that Cancel takes, so a job that
+			// is running always has something to cancel.
+			best.ctx, best.stop = context.WithTimeout(ctx, timeout)
+			best.State = JobRunning
+			best.StartedUnix = r.cfg.Now().Unix()
+			r.cond.Broadcast()
+			return best
+		}
+		r.cond.Wait()
+	}
+	return nil
+}
+
+func (r *Runner) execute(j *job) {
+	defer j.stop()
+	var err error
+	if j.Kind == "service" {
+		err = r.runService(j)
+	} else {
+		err = fmt.Errorf("backup: there is no way to back up a %s yet", j.Kind)
+	}
+	ctxErr := j.ctx.Err()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j.Step = ""
+	j.FinishedUnix = r.cfg.Now().Unix()
+	switch {
+	case err == nil:
+		j.State = JobSucceeded
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		j.State, j.Error = JobFailed, fmt.Sprintf("timed out after %s", r.timeout())
+	case errors.Is(ctxErr, context.Canceled):
+		j.State, j.Error = JobCancelled, "cancelled"
+	default:
+		j.State, j.Error = JobFailed, cleanText(r.red, err.Error())
+	}
+	r.logf("backup: job %s %s/%s %s %s", j.ID, j.Kind, j.Subject, j.State, j.Error)
+	r.cond.Broadcast()
+}
+
+func (r *Runner) timeout() time.Duration {
+	if r.cfg.Timeout != 0 {
+		return r.cfg.Timeout
+	}
+	return DumpTimeout
+}
+
+func (r *Runner) setStep(j *job, step string) {
+	r.mu.Lock()
+	j.Step = step
+	r.mu.Unlock()
+}
+
+func (r *Runner) setBackupID(j *job, id string) {
+	r.mu.Lock()
+	j.BackupID = id
+	r.mu.Unlock()
+}
+
+// setInflight mirrors the running job into backups.json. It is written
+// before anything is created, so a crash always leaves a record of what to
+// remove.
+func (r *Runner) setInflight(j *job, phase string, started time.Time, dir string) error {
+	rec, err := json.Marshal(InflightRecord{
+		Kind: j.Kind, Subject: j.Subject, BackupID: j.BackupID, Destination: j.req.DestName,
+		Staging: dir, Phase: phase, StartedUnix: started.Unix(),
+	})
+	if err != nil {
+		return err
+	}
+	return r.cfg.Store.Update(func(st *State) error {
+		if st.Inflight == nil {
+			st.Inflight = make(map[string]json.RawMessage)
+		}
+		st.Inflight[j.ID] = rec
+		return nil
+	})
+}
+
+func (r *Runner) clearInflight(j *job) error {
+	return r.cfg.Store.Update(func(st *State) error {
+		delete(st.Inflight, j.ID)
+		return nil
+	})
+}
+
+// recordOK stores that the subject has a good backup. last_run is the start
+// of the run, held to no later than now: a run dated ahead of the clock would
+// otherwise stay "in the future" and keep the next one from ever falling due.
+func (r *Runner) recordOK(j *job, id string, started time.Time) error {
+	now := r.cfg.Now()
+	last := started
+	if last.After(now) {
+		last = now
+	}
+	rec := StatusRecord{LastOKUnix: now.Unix(), LastOKID: id, LastRunUnix: last.Unix()}
+	return r.cfg.Store.Update(func(st *State) error {
+		raw, err := merge(st.Status[j.Kind+"/"+j.Subject], rec)
+		if err != nil {
+			return err
+		}
+		if st.Status == nil {
+			st.Status = make(map[string]json.RawMessage)
+		}
+		st.Status[j.Kind+"/"+j.Subject] = raw
+		return nil
+	})
+}
+
+// progress counts bytes into a job as they are written.
+type progress struct {
+	w io.Writer
+	j *job
+}
+
+func (p progress) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.j.bytes.Add(int64(n))
+	return n, err
+}
+
+// runService takes one database backup. The dump goes to staging first, so a
+// dump that fails touches nothing but staging. Then the data file, the
+// signature and, last of all, manifest.json are put in the destination: a
+// backup exists exactly when its manifest does, and every failure removes
+// what was put before it.
+func (r *Runner) runService(j *job) (err error) {
+	ctx := j.ctx
+	st, err := r.cfg.Store.Load()
+	if err != nil {
+		return err
+	}
+	r.red.Seed(st)
+
+	started := r.cfg.Now()
+	id := NewID(started)
+	r.setBackupID(j, id)
+	box := r.cfg.Store.BoxID()
+	dir := filepath.Join(r.cfg.StagingDir, j.ID)
+	if err = r.setInflight(j, StepDump, started, dir); err != nil {
+		return err
+	}
+
+	var put []ObjectKey
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		var cerr error
+		if err != nil {
+			for i := len(put) - 1; i >= 0; i-- {
+				cerr = errors.Join(cerr, j.req.Dest.Delete(cctx, put[i]))
+			}
+		}
+		cerr = errors.Join(cerr, os.RemoveAll(dir))
+		// With anything left behind the record stays, for startup to act on.
+		if cerr == nil {
+			cerr = r.clearInflight(j)
+		}
+		if cerr == nil {
+			return
+		}
+		if err == nil {
+			r.logf("backup: job %s: the backup was written but cleanup failed: %v", j.ID, cerr)
+			return
+		}
+		err = fmt.Errorf("%w (cleanup also failed: %v)", err, cerr)
+	}()
+
+	r.setStep(j, StepDump)
+	if err = os.MkdirAll(dir, storage.DirMode); err != nil {
+		return err
+	}
+	staged := filepath.Join(dir, "dump.partial")
+	f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	hw := NewHashingWriter(progress{f, j})
+	info, derr := r.cfg.Dumper.Dump(ctx, j.Subject, hw)
+	if err = errors.Join(derr, f.Close()); err != nil {
+		return fmt.Errorf("dump: %w", err)
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	size, sum := hw.Sum()
+	if size == 0 {
+		return errors.New("dump: the service produced no data")
+	}
+
+	// Naming the keys is what applies the allowlist: Key refuses any file a
+	// service backup may not hold.
+	dataKey, err := NewKey(box, "service", j.Subject, id, info.File)
+	if err != nil {
+		return err
+	}
+	sigKey, err := NewKey(box, "service", j.Subject, id, SigFile)
+	if err != nil {
+		return err
+	}
+	manKey, err := NewKey(box, "service", j.Subject, id, "manifest.json")
+	if err != nil {
+		return err
+	}
+	manifest, err := Encode(Manifest{
+		Kind: "service", Subject: j.Subject, ID: id, BoxID: box,
+		Hostname: r.cfg.Hostname, Version: r.cfg.Version,
+		StartedUnix: started.Unix(), FinishedUnix: r.cfg.Now().Unix(),
+		Trigger: j.Trigger, Consistency: "application", SourceState: "running",
+		Files:  []File{{Name: info.File, Bytes: size, SHA256: sum}},
+		Spec:   Spec{ServiceSpec: &info.Spec},
+		Counts: info.Counts, Includes: info.Includes, Excludes: info.Excludes,
+	})
+	if err != nil {
+		return err
+	}
+	// A manifest is signed, public and never rewritten, so a secret that got
+	// into one could not be taken back.
+	if r.red.String(string(manifest)) != string(manifest) {
+		return errors.New("manifest would carry a secret value, so nothing was stored")
+	}
+	sig, err := r.cfg.Store.Sign(manifest)
+	if err != nil {
+		return err
+	}
+
+	r.setStep(j, StepUpload)
+	if err = r.setInflight(j, StepUpload, started, dir); err != nil {
+		return err
+	}
+	src, err := os.Open(staged)
+	if err != nil {
+		return err
+	}
+	n, err := j.req.Dest.Put(ctx, dataKey, src)
+	put = append(put, dataKey)
+	if err = errors.Join(err, src.Close()); err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	if n != size {
+		return fmt.Errorf("upload: the destination stored %d of %d bytes", n, size)
+	}
+
+	r.setStep(j, StepSign)
+	if _, err = j.req.Dest.Put(ctx, sigKey, bytes.NewReader(sig)); err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	put = append(put, sigKey)
+
+	r.setStep(j, StepCommit)
+	if _, err = j.req.Dest.Put(ctx, manKey, bytes.NewReader(manifest)); err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	put = append(put, manKey)
+
+	// The backup is complete from here, so a failure to note it must not
+	// undo it.
+	if rerr := r.recordOK(j, id, started); rerr != nil {
+		r.logf("backup: job %s: could not record the backup: %v", j.ID, rerr)
+	}
+	return nil
+}

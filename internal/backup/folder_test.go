@@ -576,3 +576,29 @@ func TestNewFolder_RefusesARootThatResolvesIntoAPool(t *testing.T) {
 		t.Error("NewFolder accepted a pool it could not resolve")
 	}
 }
+
+func TestFolder_DeletingTheLastFileRemovesTheBackupFolder(t *testing.T) {
+	ctx := context.Background()
+	f, root := newTestFolder(t)
+	var keys []ObjectKey
+	for _, file := range []string{"vda.qcow2", "manifest.json"} {
+		k, err := NewKey(tBox, "vm", "web", tID, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Put(ctx, k, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	dir := filepath.Join(root, "nanocloud", tBox, "vm", "web", tID)
+	for i, k := range keys {
+		if err := f.Delete(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(dir)
+		if gone := errors.Is(err, os.ErrNotExist); gone != (i == len(keys)-1) {
+			t.Fatalf("after deleting %d of %d files the folder is gone = %t", i+1, len(keys), gone)
+		}
+	}
+}

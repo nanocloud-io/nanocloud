@@ -1,0 +1,171 @@
+package backup
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+)
+
+// DumpTimeout is the longest a database dump may run before it is aborted,
+// failed and cleaned up.
+const DumpTimeout = 2 * time.Hour
+
+// maxJobError caps the error text a job records. Part of it can be guest
+// output, and it ends up in the events feed.
+const maxJobError = 4096
+
+// JobState is where a job is in its life.
+type JobState string
+
+// The states of a job. The last three are final.
+const (
+	JobQueued    JobState = "queued"
+	JobRunning   JobState = "running"
+	JobSucceeded JobState = "succeeded"
+	JobFailed    JobState = "failed"
+	JobCancelled JobState = "cancelled"
+)
+
+// The steps of a service backup, in the order they run. The signature is
+// written before the manifest, which is written last.
+const (
+	StepDump   = "dump"
+	StepUpload = "upload"
+	StepSign   = "sign"
+	StepCommit = "commit"
+)
+
+// Request asks for one backup.
+type Request struct {
+	Kind    string // "service" or "vm"
+	Subject string
+	Trigger string // schedule, manual or TriggerBeforeRestore
+	// Dest is where the backup goes; DestName is what recovery calls it.
+	Dest     Destination
+	DestName string
+	// Size is a size estimate in bytes. It only orders VMs, smallest first.
+	Size int64
+}
+
+// Job is a snapshot of one job, safe to hand to the API.
+type Job struct {
+	ID           string   `json:"id"`
+	Kind         string   `json:"kind"`
+	Subject      string   `json:"subject"`
+	Trigger      string   `json:"trigger"`
+	State        JobState `json:"state"`
+	Steps        []string `json:"steps"`
+	Step         string   `json:"step,omitempty"`
+	Bytes        int64    `json:"bytes"`
+	BackupID     string   `json:"backup_id,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	QueuedUnix   int64    `json:"queued_unix"`
+	StartedUnix  int64    `json:"started_unix,omitempty"`
+	FinishedUnix int64    `json:"finished_unix,omitempty"`
+}
+
+// job is the runner's own record of a Job. Runner.mu guards the embedded Job,
+// ctx and stop; bytes is atomic because a dump writes to it unlocked.
+type job struct {
+	Job
+	req   Request
+	seq   int
+	bytes atomic.Int64
+	ctx   context.Context //nolint:containedctx // one job's lifetime, set when it starts
+	stop  context.CancelFunc
+}
+
+func (j *job) snapshot() Job {
+	s := j.Job
+	s.Steps = append([]string(nil), j.Steps...)
+	s.Bytes = j.bytes.Load()
+	return s
+}
+
+// before orders the queue: databases first, then VMs smallest first, and
+// otherwise first come first served.
+func (j *job) before(o *job) bool {
+	if a, b := j.class(), o.class(); a != b {
+		return a < b
+	}
+	if j.Kind == "vm" && j.req.Size != o.req.Size {
+		return j.req.Size < o.req.Size
+	}
+	return j.seq < o.seq
+}
+
+func (j *job) class() int {
+	if j.Kind == "service" {
+		return 0
+	}
+	return 1
+}
+
+// InflightRecord is what backups.json keeps of the one job that is running,
+// so a start after a crash knows what to clean up.
+type InflightRecord struct {
+	Kind        string `json:"kind"`
+	Subject     string `json:"subject"`
+	BackupID    string `json:"backup_id"`
+	Destination string `json:"destination,omitempty"`
+	Staging     string `json:"staging"`
+	// Phase is StepDump while only staging exists, and StepUpload once the
+	// destination may hold files too.
+	Phase       string `json:"phase"`
+	StartedUnix int64  `json:"started_unix"`
+}
+
+// StatusRecord is what backups.json keeps of a subject's last good backup.
+type StatusRecord struct {
+	LastOKUnix  int64  `json:"last_ok_unix"`
+	LastOKID    string `json:"last_ok_id"`
+	LastRunUnix int64  `json:"last_run_unix"`
+}
+
+// merge returns raw with rec's fields set and every other field kept, since
+// later stories add fields to the same record.
+func merge(raw json.RawMessage, rec StatusRecord) (json.RawMessage, error) {
+	fields := map[string]json.RawMessage{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, fmt.Errorf("backup: parse status: %w", err)
+		}
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	var set map[string]json.RawMessage
+	if err = json.Unmarshal(b, &set); err != nil {
+		return nil, err
+	}
+	for k, v := range set {
+		fields[k] = v
+	}
+	return json.Marshal(fields)
+}
+
+// cleanText makes s fit to record: control characters are dropped, since the
+// guest can write any byte it likes into an error, and known secrets are
+// redacted after that so they cannot be hidden by splitting them with one.
+func cleanText(r *Redactor, s string) string {
+	s = strings.Map(func(c rune) rune {
+		if c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f) {
+			return c
+		}
+		return -1
+	}, s)
+	s = r.String(strings.ToValidUTF8(s, ""))
+	if len(s) > maxJobError {
+		s = s[:maxJobError]
+		for !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+		s += "…"
+	}
+	return s
+}

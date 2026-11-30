@@ -458,6 +458,10 @@ func (f *Folder) Delete(ctx context.Context, key ObjectKey) error {
 	if err = r.Remove(path); err != nil && !missing(err) {
 		return err
 	}
+	// The last file out takes its folder with it: an empty backup folder is
+	// indistinguishable from one a job died in. Remove refuses a folder that
+	// still holds something, which is the case to leave alone.
+	_ = r.Remove(filepath.ToSlash(filepath.Dir(path)))
 	return nil
 }
 
