@@ -244,6 +244,9 @@ func Run(unitBytes []byte) error {
 // the image cache, the metadata store and the libvirt domains, so existing VMs
 // keep running. It is idempotent. With Purge it deletes the VMs and all state.
 func Uninstall(opts UninstallOptions) error {
+	if err := validateUninstall(opts); err != nil {
+		return err
+	}
 	if os.Getuid() != 0 {
 		return fmt.Errorf("uninstall must be run as root (try: sudo nanocloud uninstall)")
 	}
@@ -255,8 +258,8 @@ func Uninstall(opts UninstallOptions) error {
 		if plan, err = readPurgePlan(cfgPath, dataDir, imagesDir); err != nil {
 			return err
 		}
-		if !opts.Yes && !confirmPurge(plan, opts.In) {
-			return fmt.Errorf("purge not confirmed; nothing was removed")
+		if err = confirmUninstall(opts, &plan); err != nil {
+			return err
 		}
 		// Connect before removing anything, so no file is deleted from under
 		// a domain libvirt still defines.

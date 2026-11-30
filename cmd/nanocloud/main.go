@@ -451,10 +451,16 @@ func metadataPathFor(cfg *config.Config) string {
 
 func cmdUninstall(args []string) {
 	fset := flag.NewFlagSet("uninstall", flag.ExitOnError)
-	purge := fset.Bool("purge", false, "also delete every VM, its disks, and all of nano-cloud's state")
+	purge := fset.Bool("purge", false, "also delete every VM, its disks, and nano-cloud's state; backups are kept")
 	yes := fset.Bool("yes", false, "with -purge, do not ask for confirmation")
+	deleteBackups := fset.Bool("delete-backups", false, "with -purge, also delete your backups; asks you to type delete")
 	_ = fset.Parse(args)
-	if err := install.Uninstall(install.UninstallOptions{Purge: *purge, Yes: *yes, In: os.Stdin}); err != nil {
+	fi, err := os.Stdin.Stat()
+	opts := install.UninstallOptions{
+		Purge: *purge, Yes: *yes, DeleteBackups: *deleteBackups, In: os.Stdin,
+		Interactive: err == nil && fi.Mode()&os.ModeCharDevice != 0,
+	}
+	if err := install.Uninstall(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "uninstall: %v\n", err)
 		os.Exit(1)
 	}
