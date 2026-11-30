@@ -63,8 +63,8 @@ func TestMediaOf(t *testing.T) {
 		"garbage in removable":             {"pci0000:00/ata1/block/sdb", "maybe", MediaUnknown},
 
 		// Fixed is a positive claim: internal-bus paths only. These layouts are
-		// UNVERIFIED, written from the documented sysfs ABI; spike S04 has not
-		// run on a real host.
+		// UNVERIFIED, written from the documented sysfs ABI and not yet checked
+		// against a real host.
 		"nvme":                      {"pci0000:00/0000:00:1d.0/0000:3b:00.0/nvme/nvme0/nvme0n1", "0", MediaFixed},
 		"virtio disk":               {"pci0000:00/0000:00:04.0/virtio2/block/vda", "0", MediaFixed},
 		"sata through scsi host":    {"pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda", "0", MediaFixed},
