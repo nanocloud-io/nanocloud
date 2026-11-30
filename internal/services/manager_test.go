@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -194,6 +195,12 @@ func (g *fakeGuest) input(ip, sub string) []byte {
 		}
 	}
 	return nil
+}
+
+// Stream is not used until the backup methods exist; failing loudly keeps a
+// test from passing on a silent no-op.
+func (g *fakeGuest) Stream(context.Context, string, string, string, io.Reader, io.Writer) (string, error) {
+	return "", errors.New("fakeGuest.Stream: not scripted")
 }
 
 func (g *fakeGuest) Run(_ context.Context, ip string, hostKey, cmd string) (string, string, error) {
