@@ -30,6 +30,9 @@ type Backups interface {
 	BackupsOf(ctx context.Context, kind, name string) (backup.BackupList, error)
 	BackupNow(ctx context.Context, kind, name, dest string) (string, error)
 	Verify(ctx context.Context, kind, name, id string) (string, error)
+	Restore(ctx context.Context, kind, name, id, mode string) (backup.RestoreStarted, error)
+	UndoRestore(ctx context.Context, kind, name string) (string, error)
+	DropCopy(ctx context.Context, kind, name, db string) error
 	Jobs() []backup.Job
 	Cancel(id string) error
 }
@@ -71,6 +74,14 @@ func (s *Server) backupRoutes() {
 	s.mux.HandleFunc("POST /backups/vm/{name}", bk(s.handleBackupNow("vm")))
 	s.mux.HandleFunc("POST /backups/service/{name}/{id}/verify", bk(s.handleVerify("service")))
 	s.mux.HandleFunc("POST /backups/vm/{name}/{id}/verify", bk(s.handleVerify("vm")))
+
+	// A restore that replaces first backs up what it replaces, and can be
+	// undone, so a token may ask for one. Removing a copy it made is a delete.
+	s.mux.HandleFunc("POST /backups/service/{name}/{id}/restore", bk(s.handleRestore("service")))
+	s.mux.HandleFunc("POST /backups/vm/{name}/{id}/restore", bk(s.handleRestore("vm")))
+	s.mux.HandleFunc("POST /backups/service/{name}/undo-restore", bk(s.handleUndoRestore("service")))
+	s.mux.HandleFunc("POST /backups/vm/{name}/undo-restore", bk(s.handleUndoRestore("vm")))
+	s.mux.HandleFunc("DELETE /backups/service/{name}/copies/{db}", bk(s.handleDropCopy))
 }
 
 // destinationBody is every field a destination request may carry. Unknown
@@ -116,6 +127,8 @@ func writeBackupError(w http.ResponseWriter, err error) {
 		http.Error(w, "A backup or test restore of that is already queued or running.", http.StatusConflict)
 	case errors.Is(err, backup.ErrBackupUnknown):
 		http.Error(w, "there is no backup with that id", http.StatusNotFound)
+	case errors.Is(err, backup.ErrNoUndo):
+		http.Error(w, "there is no restore to undo", http.StatusNotFound)
 	case errors.Is(err, backup.ErrNoJob):
 		http.Error(w, "there is no such job, or it already finished", http.StatusNotFound)
 	case errors.Is(err, context.DeadlineExceeded):

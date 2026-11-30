@@ -120,6 +120,16 @@ func Recover(ctx context.Context, c RecoverConfig) error {
 			cleared = append(cleared, w.id)
 			continue
 		}
+		// A restore cut short may have left the database half done, which only
+		// its owner can look at; what is cleaned up is the staged copy.
+		if w.rec.Phase == StepRestore {
+			if c.Events != nil {
+				c.Events(Event{Level: LevelWarn, Kind: KindInterrupted, Subject: w.rec.Subject,
+					Message: "restore was interrupted. Check the database; Undo restore puts back the copy taken before it"})
+			}
+			cleared = append(cleared, w.id)
+			continue
+		}
 		now := c.Now()
 		err = setStatus(c.Store, w.rec.Kind, w.rec.Subject, func(r *StatusRecord) {
 			r.LastFailedUnix = now.Unix()

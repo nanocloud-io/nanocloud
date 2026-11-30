@@ -62,7 +62,8 @@ func (s *Server) sessionOnly(r *http.Request) bool {
 		"DELETE /backups/destinations/{name}", "POST /backups/destinations/test",
 		"PUT /backups/service/{name}/policy", "DELETE /backups/service/{name}/policy",
 		"POST /backups/service/{name}/policy/pause", "PUT /backups/vm/{name}/policy",
-		"DELETE /backups/vm/{name}/policy", "POST /backups/vm/{name}/policy/pause":
+		"DELETE /backups/vm/{name}/policy", "POST /backups/vm/{name}/policy/pause",
+		"DELETE /backups/service/{name}/copies/{db}":
 		return true
 	}
 	return false

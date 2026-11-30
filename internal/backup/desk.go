@@ -89,6 +89,12 @@ type BackupList struct {
 	Truncated bool `json:"truncated"`
 	// Unreachable names the destinations that could not be read.
 	Unreachable []string `json:"unreachable"`
+	// Replace says what replacing the live database does: ReplaceSwap keeps
+	// the old one until the new is ready, ReplaceWindow leaves none for as long
+	// as the restore runs. Empty when the subject cannot be replaced.
+	Replace string `json:"replace"`
+	// Undo is what the last restore left to take it back, if anything.
+	Undo *UndoRecord `json:"undo"`
 }
 
 // SubjectRef names a subject the caller knows exists.
@@ -229,6 +235,17 @@ func (d *Desk) BackupsOf(ctx context.Context, kind, name string) (BackupList, er
 	})
 	if len(all) > MaxListed {
 		all, out.Truncated = all[:MaxListed], true
+	}
+	if rp := d.r.cfg.Replacer; kind == "service" && rp != nil {
+		if swaps, serr := rp.Swaps(name); serr == nil {
+			out.Replace = ReplaceWindow
+			if swaps {
+				out.Replace = ReplaceSwap
+			}
+		}
+	}
+	if rec, ok := st.Undo[kind+"/"+name]; ok {
+		out.Undo = &rec
 	}
 	red := d.redactor(st)
 	for _, h := range all {

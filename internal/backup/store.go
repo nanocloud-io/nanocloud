@@ -23,7 +23,7 @@ var ErrSchemaTooNew = errors.New("backup: file schema is newer than this binary 
 // State is the changeable part of backups.json. The box id is not in it, so
 // no update can change it.
 //
-// shortcut: every section but Destinations, Policies and Keys stays opaque
+// shortcut: every section but Destinations, Policies, Undo and Keys stays opaque
 // JSON until the story that owns it gives it a type; nothing has shipped, so
 // that needs no bump.
 type State struct {
@@ -32,7 +32,9 @@ type State struct {
 	Policies map[string]Policy          `json:"policies,omitempty"`
 	Status   map[string]json.RawMessage `json:"status,omitempty"`
 	Inflight map[string]json.RawMessage `json:"inflight,omitempty"`
-	Undo     map[string]json.RawMessage `json:"undo,omitempty"`
+	// Undo is keyed "<kind>/<name>" and holds what the last restore of the
+	// subject took first.
+	Undo map[string]UndoRecord `json:"undo,omitempty"`
 	// Keys is every secret the runner holds, by name. It is encoded by the
 	// store itself, since a secret marshals as [redacted].
 	Keys map[string]secret `json:"-"`

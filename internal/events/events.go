@@ -41,12 +41,14 @@ const (
 
 	// The backup kinds are the ones internal/backup announces. Event.VM is the
 	// subject, so a message never names it.
-	KindBackupSucceeded    = "backup.succeeded"
-	KindBackupFailed       = "backup.failed"
-	KindBackupAtRisk       = "backup.at_risk"
-	KindBackupVerified     = "backup.verified"
-	KindBackupVerifyFailed = "backup.verify_failed"
-	KindBackupInterrupted  = "backup.interrupted"
+	KindBackupSucceeded     = "backup.succeeded"
+	KindBackupFailed        = "backup.failed"
+	KindBackupAtRisk        = "backup.at_risk"
+	KindBackupVerified      = "backup.verified"
+	KindBackupVerifyFailed  = "backup.verify_failed"
+	KindBackupInterrupted   = "backup.interrupted"
+	KindBackupRestored      = "backup.restored"
+	KindBackupRestoreFailed = "backup.restore_failed"
 )
 
 // Event is one entry in the feed. Seq and At are assigned by Append. Message

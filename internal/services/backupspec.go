@@ -29,6 +29,10 @@ type BackupSpec struct {
 	Dump string `yaml:"dump"`
 	// Restore replaces the live database with the dump on stdin.
 	Restore string `yaml:"restore"`
+	// Swap is true when Restore builds the new database beside the old and
+	// swaps them, so that a script that fails leaves the old one alone.
+	// Without it the database is dropped before the dump goes in.
+	Swap bool `yaml:"swap"`
 	// RestoreCopy creates database {{.db}} for the service's user from the
 	// dump on stdin, leaving the live one alone.
 	RestoreCopy string `yaml:"restore_copy"`

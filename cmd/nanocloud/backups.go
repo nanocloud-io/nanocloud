@@ -84,7 +84,7 @@ func newBackups(d backupDeps) *backupSystem {
 	host, _ := os.Hostname() //nolint:errcheck // provenance only; an empty name is fine
 	staging := filepath.Join(root, ".staging")
 	emit := backupEvents(d.Events)
-	runner, err := backup.New(backup.Config{Store: store, StagingDir: staging, Dumper: svc, Restorer: svc,
+	runner, err := backup.New(backup.Config{Store: store, StagingDir: staging, Dumper: svc, Restorer: svc, Replacer: svc,
 		Hostname: host, Version: version.Version, Events: emit, Location: time.Local})
 	if err != nil {
 		return off(err)

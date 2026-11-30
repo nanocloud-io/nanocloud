@@ -42,12 +42,25 @@ const (
 	StepPrune = "prune"
 	// StepFetch brings a stored dump back into staging to be checked.
 	StepFetch = "fetch"
+	// StepBefore is the backup a restore takes of what it is about to replace.
+	StepBefore = "before"
+	// StepRestore puts a stored dump into a database.
+	StepRestore = "restore"
 )
 
 // What a job does. Kind and Subject say to what.
 const (
-	ActionBackup = "backup"
-	ActionVerify = "verify"
+	ActionBackup  = "backup"
+	ActionVerify  = "verify"
+	ActionRestore = "restore"
+)
+
+// How a restore puts a backup back. A replace and an undo are the same act on
+// the database; only the story told about them differs.
+const (
+	ModeReplace = "replace"
+	ModeCopy    = "copy"
+	ModeUndo    = "undo"
 )
 
 // Request asks for one backup.
@@ -58,6 +71,11 @@ type Request struct {
 	// VerifyID, when set, makes this a test restore of that existing backup
 	// rather than a new backup; Keep is then unused.
 	VerifyID string
+	// RestoreID, when set, makes this a restore of that existing backup, in
+	// Mode. CopyName is the database a copy is restored into.
+	RestoreID string
+	Mode      string
+	CopyName  string
 	// IfIdle refuses the request with ErrBusy while a job for the subject is
 	// queued, running or waiting to retry, deciding it under the same lock
 	// that queues it so two requests cannot both pass.
@@ -97,6 +115,14 @@ type Job struct {
 
 	// Verify is the restore drill's outcome, once there is one.
 	Verify VerifyResult `json:"verify,omitempty"`
+
+	// Mode and Copy are set on a restore: how it puts the backup back, and
+	// the name of the database a copy was made in.
+	Mode string `json:"mode,omitempty"`
+	Copy string `json:"copy,omitempty"`
+	// Note is what a restore that worked has to add, such as an extension
+	// that could not be created.
+	Note string `json:"note,omitempty"`
 }
 
 // job is the runner's own record of a Job. Runner.mu guards the embedded Job,

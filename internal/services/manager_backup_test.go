@@ -422,3 +422,67 @@ func TestDropCopy_RunsTheRecipesDropAndReportsFailure(t *testing.T) {
 		t.Error("a drop that failed reported success")
 	}
 }
+
+func TestRestore_OnlyAScriptThatEndedOnItsOwnLeavesTheOldDatabase(t *testing.T) {
+	h := readyServices(t, "db")
+	for name, c := range map[string]struct {
+		err      error
+		kept     bool
+		warnings bool
+	}{
+		"clean":          {nil, false, false},
+		"script failed":  {exit(1, "ERROR: database is being accessed by other users"), true, false},
+		"connection cut": {errors.New("ssh: connection lost"), false, false},
+		"warnings":       {exit(ExitRestoredWithWarnings, "extension"), false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.guest.stream = func(string, string, io.Reader, io.Writer) error { return c.err }
+			err := h.m.Restore(context.Background(), "db", strings.NewReader("x"))
+			if got := errors.Is(err, backup.ErrNotReplaced); got != c.kept {
+				t.Errorf("not-replaced = %v, want %v (err %v)", got, c.kept, err)
+			}
+			if got := errors.Is(err, backup.ErrRestoredWithWarnings); got != c.warnings {
+				t.Errorf("warnings = %v, want %v (err %v)", got, c.warnings, err)
+			}
+		})
+	}
+}
+
+func TestRestore_AnEngineWithoutASwapNeverClaimsTheOldDatabaseSurvived(t *testing.T) {
+	h := readyServices(t)
+	if _, err := h.m.Create(context.Background(), CreateRequest{Name: "my", Recipe: "mysql", Params: map[string]string{"database": "shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(t, "my", StateReady)
+	h.guest.stream = func(string, string, io.Reader, io.Writer) error { return exit(1, "ERROR 1049 gone") }
+	err := h.m.Restore(context.Background(), "my", strings.NewReader("x"))
+	if err == nil || errors.Is(err, backup.ErrNotReplaced) {
+		t.Fatalf("a restore that drops the database first reported %v", err)
+	}
+}
+
+func TestSwaps_IsTrueOnlyWhereTheRecipeRenamesIn(t *testing.T) {
+	h := readyServices(t, "db")
+	if _, err := h.m.Create(context.Background(), CreateRequest{Name: "my", Recipe: "mysql", Params: map[string]string{"database": "shop"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(t, "my", StateReady)
+	for name, want := range map[string]bool{"db": true, "my": false} {
+		if got, err := h.m.Swaps(name); err != nil || got != want {
+			t.Errorf("Swaps(%s) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := h.m.Swaps("nope"); err == nil {
+		t.Error("an unknown service answered")
+	}
+}
+
+// DropCopy takes any name a script may use, and the live database is one.
+func TestDropCopy_NeverDropsTheLiveDatabase(t *testing.T) {
+	h := readyServices(t, "db")
+	called := false
+	h.guest.stream = func(string, string, io.Reader, io.Writer) error { called = true; return nil }
+	if err := h.m.DropCopy(context.Background(), "db", "shop"); err == nil || called {
+		t.Fatalf("DropCopy of the live database: err %v, reached the guest %v", err, called)
+	}
+}

@@ -21,6 +21,7 @@ var ErrNoBackup = errors.New("services: this kind of service cannot be backed up
 var (
 	_ backup.Dumper   = (*Manager)(nil)
 	_ backup.Restorer = (*Manager)(nil)
+	_ backup.Replacer = (*Manager)(nil)
 )
 
 // maxAnswer bounds what Free and Counts read from the guest: a couple of
@@ -110,13 +111,24 @@ func (t backupTarget) fail(what string, err error) error {
 	case errors.Is(err, ErrHostKeyChanged):
 		return errorOf(ErrHostKeyChanged, "%s's machine presented a different SSH key than before, so Nano Cloud refused to connect. If you rebuilt it, Retry the service first.", t.inst.Name)
 	case errors.As(err, &exit):
+		text := fmt.Sprintf("%s failed (exit %d)", what, exit.Status)
 		if msg := t.clean(exit.Stderr); msg != "" {
-			return fmt.Errorf("%s failed (exit %d): %s", what, exit.Status, msg)
+			text += ": " + msg
 		}
-		return fmt.Errorf("%s failed (exit %d)", what, exit.Status)
+		return &scriptError{text: text, exit: exit}
 	}
 	return t.red.Error(err)
 }
+
+// scriptError is a command that ended with a status of its own, as opposed to
+// a connection that was lost or a context that ended while it ran.
+type scriptError struct {
+	text string
+	exit *ExitError
+}
+
+func (e *scriptError) Error() string { return e.text }
+func (e *scriptError) Unwrap() error { return e.exit }
 
 // answer is a bounded buffer: a command that was asked for a number and
 // writes more than a number's worth is not answering.
@@ -261,12 +273,35 @@ func (m *Manager) RestoreCopy(ctx context.Context, name, intoDB string, r io.Rea
 // Restore replaces the service's live database with the dump on r. It does
 // not check the dump: the caller must have verified its signature and hashes,
 // because a dump is code the guest will run.
+//
+// Where the recipe swaps, a script that ends in failure has rolled back, so
+// the old database is still there; a lost connection says nothing of the
+// kind, and is returned as it is.
 func (m *Manager) Restore(ctx context.Context, name string, r io.Reader) error {
 	t, err := m.target(ctx, name, "restored", "")
 	if err != nil {
 		return err
 	}
-	return m.restore(ctx, t, "the restore", t.spec.Restore, "", r)
+	err = m.restore(ctx, t, "the restore", t.spec.Restore, "", r)
+	var script *scriptError
+	if t.spec.Swap && errors.As(err, &script) {
+		return fmt.Errorf("%w: %w", backup.ErrNotReplaced, err)
+	}
+	return err
+}
+
+// Swaps reports whether the service's restore builds the new database beside
+// the old one, which is the only way a failed restore can keep the old.
+func (m *Manager) Swaps(name string) (bool, error) {
+	inst, err := m.store.Get(name)
+	if err != nil {
+		return false, err
+	}
+	recipe, _ := RecipeByID(inst.Recipe)
+	if recipe.Backup == nil {
+		return false, errorOf(ErrNoBackup, "%s is %s, which Nano Cloud cannot back up", inst.Name, recipe.Name)
+	}
+	return recipe.Backup.Swap, nil
 }
 
 // DropCopy removes database db and anything granted on it. It succeeds when
@@ -275,6 +310,10 @@ func (m *Manager) DropCopy(ctx context.Context, name, db string) error {
 	t, err := m.target(ctx, name, "cleaned up", "")
 	if err != nil {
 		return err
+	}
+	// The script drops whatever it is named, and the live database has a name.
+	if db == t.inst.Params["database"] {
+		return fmt.Errorf("services: %q is the service's own database, not a copy", db)
 	}
 	return t.fail("dropping the copy", m.stream(ctx, t, t.spec.DropCopy, db, nil, io.Discard))
 }

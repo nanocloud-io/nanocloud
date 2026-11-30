@@ -15,12 +15,14 @@ import (
 // Event kinds. The daemon's feed maps these onto its own; they are defined
 // here so this package imports nothing from it.
 const (
-	KindSucceeded    = "backup.succeeded"
-	KindFailed       = "backup.failed"
-	KindAtRisk       = "backup.at_risk"
-	KindVerified     = "backup.verified"
-	KindVerifyFailed = "backup.verify_failed"
-	KindInterrupted  = "backup.interrupted"
+	KindSucceeded     = "backup.succeeded"
+	KindFailed        = "backup.failed"
+	KindAtRisk        = "backup.at_risk"
+	KindVerified      = "backup.verified"
+	KindVerifyFailed  = "backup.verify_failed"
+	KindInterrupted   = "backup.interrupted"
+	KindRestored      = "backup.restored"
+	KindRestoreFailed = "backup.restore_failed"
 )
 
 // Event levels, matching the feed's.
@@ -125,11 +127,13 @@ var ErrBusy = errors.New("backup: a job for that subject is already queued or ru
 func (r *Runner) Busy(kind, subject string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.busyLocked(kind, subject)
+	return r.busyLocked(kind, subject, true)
 }
 
-func (r *Runner) busyLocked(kind, subject string) bool {
-	if r.retrying[kind+"/"+subject] {
+// busyLocked reports whether a job for the subject is queued or running, or,
+// with retry, waiting for its retry. The caller holds mu.
+func (r *Runner) busyLocked(kind, subject string, retry bool) bool {
+	if _, waiting := r.retrying[kind+"/"+subject]; retry && waiting {
 		return true
 	}
 	for _, j := range r.jobs {
@@ -226,15 +230,23 @@ func setStatus(store *Store, kind, subject string, fn func(*StatusRecord)) error
 	})
 }
 
-// retryLater runs the job again after d unless the daemon stops first, or the
-// subject got a good backup in the meantime.
+// retryLater runs the job again after d unless the daemon stops first, the
+// retry is called off by a restore, or the subject got a good backup in the
+// meantime.
 func (r *Runner) retryLater(ctx context.Context, wg *sync.WaitGroup, failed Job, req Request, d time.Duration) {
 	key := failed.Kind + "/" + failed.Subject
+	r.mu.Lock()
+	off := r.retrying[key]
+	r.mu.Unlock()
+	if off == nil { // a restore called it off before this started
+		return
+	}
 	wg.Go(func() {
 		t := time.NewTimer(d)
 		defer t.Stop()
 		select {
 		case <-ctx.Done():
+		case <-off:
 		case <-t.C:
 			st, err := r.cfg.Store.Load()
 			rec, _ := StatusOf(st, failed.Kind, failed.Subject) //nolint:errcheck // an unreadable status is retried below
@@ -246,9 +258,20 @@ func (r *Runner) retryLater(ctx context.Context, wg *sync.WaitGroup, failed Job,
 			}
 		}
 		r.mu.Lock()
-		delete(r.retrying, key)
+		if r.retrying[key] == off {
+			delete(r.retrying, key)
+		}
 		r.mu.Unlock()
 	})
+}
+
+// cancelRetryLocked calls off the subject's waiting retry, if any. The caller
+// holds mu.
+func (r *Runner) cancelRetryLocked(key string) {
+	if off, ok := r.retrying[key]; ok {
+		close(off)
+		delete(r.retrying, key)
+	}
 }
 
 // prune deletes the backups of j's subject that retention drops, one at a

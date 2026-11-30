@@ -75,6 +75,7 @@ backup:
       rc=3
     fi
     exit $rc
+  swap: true
   # Restore into a scratch database first, then swap by rename. Connections
   # are refused before they are terminated, or an app that reconnects fast
   # keeps the rename from running.

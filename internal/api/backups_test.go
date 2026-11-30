@@ -31,6 +31,8 @@ type backupFixture struct {
 	mem     *backup.MemDestination
 	runner  *backup.Runner
 	dumper  *fakeDumper
+	rs      *fakeRestorer
+	rp      *fakeReplacer
 	dir     string
 	pool    string
 	session string
@@ -78,9 +80,9 @@ func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now 
 		t.Fatal(err)
 	}
 	ring := events.New(64)
-	dumper := newFakeDumper()
+	dumper, rs, rp := newFakeDumper(), &fakeRestorer{}, &fakeReplacer{swaps: true}
 	runner, err := backup.New(backup.Config{Store: store, StagingDir: filepath.Join(dir, "staging"), Dumper: dumper,
-		Restorer: fakeRestorer{}, Location: time.UTC,
+		Restorer: rs, Replacer: rp, Location: time.UTC,
 		Events: func(e backup.Event) {
 			ring.Append(events.Event{Level: e.Level, Kind: e.Kind, VM: e.Subject, Message: e.Message, Detail: e.Detail})
 		}})
@@ -128,7 +130,7 @@ func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return backupFixture{srv: srv, store: store, mem: mem, runner: runner, dumper: dumper, dir: dir, pool: pool,
+	return backupFixture{srv: srv, store: store, mem: mem, runner: runner, dumper: dumper, rs: rs, rp: rp, dir: dir, pool: pool,
 		session: login(t, srv), bearer: "Authorization: Bearer " + token, events: ring}
 }
 
@@ -174,6 +176,14 @@ var destRoutes = []destRoute{
 	{http.MethodPost, "/backups/vm/x", "", false},
 	{http.MethodPost, "/backups/service/x/" + someID + "/verify", "", false},
 	{http.MethodPost, "/backups/vm/x/" + someID + "/verify", "", false},
+	// A restore that replaces backs up what it replaces first and can be
+	// undone, so a token may; dropping the copy it made is a delete, so it may not.
+	{http.MethodPost, "/backups/service/x/" + someID + "/restore", `{"mode":"replace"}`, false},
+	{http.MethodPost, "/backups/service/x/" + someID + "/restore", `{"mode":"copy"}`, false},
+	{http.MethodPost, "/backups/vm/x/" + someID + "/restore", `{"mode":"replace"}`, false},
+	{http.MethodPost, "/backups/service/x/undo-restore", "", false},
+	{http.MethodPost, "/backups/vm/x/undo-restore", "", false},
+	{http.MethodDelete, "/backups/service/x/copies/app_restored_1202_ab12", "", true},
 }
 
 const someID = "20261202T040000Z-ab12"
@@ -181,6 +191,7 @@ const someID = "20261202T040000Z-ab12"
 var (
 	idSegment  = regexp.MustCompile(`/\d{8}T\d{6}Z-[0-9a-f]{4}/`)
 	jobSegment = regexp.MustCompile(`/j-[0-9a-f]{8}$`)
+	dbSegment  = regexp.MustCompile(`/copies/[^/]+$`)
 )
 
 // pattern is the mux pattern a row's path is registered under.
@@ -188,6 +199,7 @@ func (rt destRoute) pattern() string {
 	p := strings.Replace(rt.path, "/x", "/{name}", 1)
 	p = idSegment.ReplaceAllString(p, "/{id}/")
 	p = jobSegment.ReplaceAllString(p, "/{id}")
+	p = dbSegment.ReplaceAllString(p, "/copies/{db}")
 	return rt.method + " " + p
 }
 

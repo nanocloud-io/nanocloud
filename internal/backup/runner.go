@@ -40,6 +40,9 @@ type Config struct {
 	Dumper     Dumper
 	// Restorer runs the restore drill that follows every database backup.
 	Restorer Restorer
+	// Replacer puts a backup in place of a live database; nil means restoring
+	// over one is not available.
+	Replacer Replacer
 	// Redactor scrubs every log line and recorded error. It is seeded from
 	// the store before each job; nil means a new one.
 	Redactor *Redactor
@@ -74,8 +77,9 @@ type Runner struct {
 	cond *sync.Cond
 	jobs []*job // oldest first
 	seq  int
-	// retrying holds the subjects whose failed run is waiting for its retry.
-	retrying map[string]bool
+	// retrying holds the subjects whose failed run is waiting for its retry;
+	// closing a channel calls that retry off.
+	retrying map[string]chan struct{}
 }
 
 // New returns a Runner; start it with Run.
@@ -92,7 +96,7 @@ func New(cfg Config) (*Runner, error) {
 	if cfg.Location == nil {
 		cfg.Location = time.Local
 	}
-	r := &Runner{cfg: cfg, red: cfg.Redactor, retrying: make(map[string]bool)}
+	r := &Runner{cfg: cfg, red: cfg.Redactor, retrying: make(map[string]chan struct{})}
 	r.cond = sync.NewCond(&r.mu)
 	return r, nil
 }
@@ -114,25 +118,39 @@ func (r *Runner) Submit(req Request) (string, error) {
 	if req.Dest.Locate().NonLocal {
 		return "", errors.New("backup: backups to another device are not available yet, because they must be encrypted")
 	}
-	var b [4]byte
-	_, _ = rand.Read(b[:]) // never fails since Go 1.24
 	if req.VerifyID != "" && !ValidID(req.VerifyID) {
 		return "", fmt.Errorf("backup: %q is not a backup id", req.VerifyID)
 	}
+	if err := r.checkRestore(req); err != nil {
+		return "", err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if req.IfIdle && r.busyLocked(req.Kind, req.Subject) {
+	// A retry only waits for its timer, and a failed night is when a restore
+	// is wanted, so it blocks everything but a restore, which calls it off:
+	// the retry must not dump the database while the restore replaces it.
+	restoring := req.RestoreID != ""
+	if req.IfIdle && r.busyLocked(req.Kind, req.Subject, !restoring) {
 		return "", ErrBusy
+	}
+	if restoring {
+		r.cancelRetryLocked(req.Kind + "/" + req.Subject)
 	}
 	r.seq++
 	j := &job{req: req, seq: r.seq}
-	j.ID = "j-" + hex.EncodeToString(b[:])
+	j.ID = newJobID()
 	j.Kind, j.Subject, j.Trigger = req.Kind, req.Subject, req.Trigger
 	j.Attempt = max(1, req.Attempt)
 	j.Action, j.State = ActionBackup, JobQueued
 	switch {
 	case req.VerifyID != "":
 		j.Action, j.BackupID, j.Steps = ActionVerify, req.VerifyID, []string{StepFetch, StepVerify}
+	case req.RestoreID != "":
+		j.Action, j.BackupID, j.Mode, j.Copy = ActionRestore, req.RestoreID, req.Mode, req.CopyName
+		j.Steps = []string{StepFetch, StepBefore, StepRestore}
+		if req.Mode == ModeCopy {
+			j.Steps = []string{StepFetch, StepRestore}
+		}
 	default:
 		j.Steps = []string{StepDump, StepUpload, StepSign, StepCommit}
 		if req.Kind == "service" {
@@ -147,6 +165,12 @@ func (r *Runner) Submit(req Request) (string, error) {
 	r.trim()
 	r.cond.Broadcast()
 	return j.ID, nil
+}
+
+func newJobID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:]) // never fails since Go 1.24
+	return "j-" + hex.EncodeToString(b[:])
 }
 
 // trim forgets the oldest finished jobs beyond keepJobs. The caller holds mu.
@@ -290,6 +314,8 @@ func (r *Runner) execute(j *job) (Job, time.Duration) {
 		err = fmt.Errorf("backup: there is no way to back up a %s yet", j.Kind)
 	case j.Action == ActionVerify:
 		err = r.runVerify(j)
+	case j.Action == ActionRestore:
+		err = r.runRestore(j)
 	default:
 		err = r.runService(j)
 	}
@@ -319,9 +345,12 @@ func (r *Runner) execute(j *job) (Job, time.Duration) {
 	// Status and events are written before the job reads as finished, so
 	// whoever waits for it finds them.
 	var retry time.Duration
-	if j.Action == ActionVerify {
+	switch j.Action {
+	case ActionVerify:
 		r.verifyOutcome(s)
-	} else {
+	case ActionRestore:
+		r.restoreOutcome(s)
+	default:
 		retry = r.outcome(s)
 	}
 
@@ -330,7 +359,7 @@ func (r *Runner) execute(j *job) (Job, time.Duration) {
 	j.Step, j.Pruned, j.FinishedUnix, j.State, j.Error = s.Step, s.Pruned, s.FinishedUnix, s.State, s.Error
 	if retry > 0 {
 		j.RetryAtUnix = r.cfg.Now().Add(retry).Unix()
-		r.retrying[j.Kind+"/"+j.Subject] = true
+		r.retrying[j.Kind+"/"+j.Subject] = make(chan struct{})
 	}
 	s.RetryAtUnix = j.RetryAtUnix
 	r.logf("backup: job %s %s/%s %s %s", j.ID, j.Kind, j.Subject, j.State, j.Error)
@@ -562,7 +591,10 @@ func (r *Runner) runService(j *job) (err error) {
 	}
 
 	// The backup is complete from here, so a failure to note it must not
-	// undo it.
+	// undo it. One taken only so a restore can be undone is not the night's.
+	if j.Trigger == TriggerBeforeRestore {
+		return nil
+	}
 	if rerr := r.recordOK(j, id, started); rerr != nil {
 		r.logf("backup: job %s: could not record the backup: %v", j.ID, rerr)
 	}

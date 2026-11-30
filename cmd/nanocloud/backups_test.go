@@ -54,6 +54,8 @@ func TestBackupEvents_SubjectGoesInTheChipNotTheMessage(t *testing.T) {
 		{backup.KindVerified, events.KindBackupVerified},
 		{backup.KindVerifyFailed, events.KindBackupVerifyFailed},
 		{backup.KindInterrupted, events.KindBackupInterrupted},
+		{backup.KindRestored, events.KindBackupRestored},
+		{backup.KindRestoreFailed, events.KindBackupRestoreFailed},
 	} {
 		ring := events.New(4)
 		backupEvents(ring)(backup.Event{Level: backup.LevelWarn, Kind: k.backup, Subject: "orders-db", Message: "backup failed (attempt 1/3)", Detail: "disk full"})
@@ -151,5 +153,21 @@ func TestBackups_TheAPIGetsNothingWhenBackupsAreOff(t *testing.T) {
 	on := newBackups(backupDeps{StateDir: dir, Services: testServices(t, dir), Probe: fixedDisk})
 	if on == nil || on.api() == nil {
 		t.Fatal("running backups were not handed to the api")
+	}
+}
+
+// A restore over a live database is queued only when the runner was given the
+// thing that does it; without it every Replace would be refused at the door.
+func TestBackups_TheRunnerCanReplaceADatabase(t *testing.T) {
+	dir := t.TempDir()
+	b := newBackups(backupDeps{StateDir: dir, Services: testServices(t, dir), Probe: fixedDisk})
+	if b == nil {
+		t.Fatal("backups were not set up")
+		return
+	}
+	_, err := b.runner.Submit(backup.Request{Kind: "service", Subject: "db", Trigger: backup.TriggerManual,
+		RestoreID: "20261202T040000Z-ab12", Mode: backup.ModeReplace, Dest: backup.NewMemDestination(backup.Placement{Level: 1}), DestName: "mem"})
+	if err != nil {
+		t.Fatalf("a replace was refused: %v", err)
 	}
 }

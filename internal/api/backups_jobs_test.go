@@ -24,6 +24,7 @@ type fakeDumper struct {
 	mu   sync.Mutex
 	gate chan struct{}
 	err  error
+	text string
 }
 
 func newFakeDumper() *fakeDumper { return &fakeDumper{} }
@@ -49,11 +50,22 @@ func (d *fakeDumper) fail(err error) {
 	d.err = err
 }
 
+// say makes later dumps write text, so one taken of the live database can be
+// told from the backup that is being restored.
+func (d *fakeDumper) say(text string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.text = text
+}
+
 func (d *fakeDumper) Dump(ctx context.Context, _ string, w io.Writer) (backup.DumpInfo, error) {
 	d.mu.Lock()
-	gate, err := d.gate, d.err
+	gate, err, text := d.gate, d.err, d.text
 	d.mu.Unlock()
-	if _, werr := io.WriteString(w, "PGDMP-bytes"); werr != nil {
+	if text == "" {
+		text = "PGDMP-bytes"
+	}
+	if _, werr := io.WriteString(w, text); werr != nil {
 		return backup.DumpInfo{}, werr
 	}
 	if gate != nil {
@@ -71,17 +83,63 @@ func (d *fakeDumper) Dump(ctx context.Context, _ string, w io.Writer) (backup.Du
 		Counts: &backup.Counts{Tables: 3, RowsEstimate: 120}}, nil
 }
 
-type fakeRestorer struct{}
+// fakeRestorer is the guest's scratch databases: it keeps the names it was
+// asked to create and to drop.
+type fakeRestorer struct {
+	mu      sync.Mutex
+	copies  []string
+	dropped []string
+}
 
-func (fakeRestorer) Free(context.Context, string) (int64, int64, error) { return 1 << 30, 1 << 20, nil }
-func (fakeRestorer) RestoreCopy(_ context.Context, _, _ string, r io.Reader) error {
+func (*fakeRestorer) Free(context.Context, string) (int64, int64, error) {
+	return 1 << 30, 1 << 20, nil
+}
+func (f *fakeRestorer) RestoreCopy(_ context.Context, _, db string, r io.Reader) error {
+	f.mu.Lock()
+	f.copies = append(f.copies, db)
+	f.mu.Unlock()
 	_, err := io.Copy(io.Discard, r)
 	return err
 }
-func (fakeRestorer) Counts(context.Context, string, string) (backup.Counts, error) {
+func (*fakeRestorer) Counts(context.Context, string, string) (backup.Counts, error) {
 	return backup.Counts{Tables: 3, RowsEstimate: 120}, nil
 }
-func (fakeRestorer) DropCopy(context.Context, string, string) error { return nil }
+func (f *fakeRestorer) DropCopy(_ context.Context, _, db string) error {
+	f.mu.Lock()
+	f.dropped = append(f.dropped, db)
+	f.mu.Unlock()
+	return nil
+}
+
+// fakeReplacer is the live database: it keeps every dump put in its place.
+type fakeReplacer struct {
+	mu    sync.Mutex
+	swaps bool
+	err   error
+	got   []string
+}
+
+func (f *fakeReplacer) Restore(_ context.Context, _ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.got = append(f.got, string(b))
+	return errors.Join(err, f.err)
+}
+
+func (f *fakeReplacer) Swaps(string) (bool, error) { return f.swaps, nil }
+
+func (f *fakeReplacer) dumps() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.got...)
+}
+
+func (f *fakeReplacer) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
 
 type jobsBody struct {
 	Jobs []backup.Job `json:"jobs"`
