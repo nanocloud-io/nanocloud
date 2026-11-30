@@ -78,7 +78,7 @@ func Key(box, kind, name, id, file string) (string, error) {
 	if !ValidID(id) {
 		return "", fmt.Errorf("backup: invalid backup id %q", id)
 	}
-	if file != "manifest.json" && file != "verify.json" {
+	if file != "manifest.json" && file != SigFile && file != "verify.json" {
 		if err := CheckFile(kind, file); err != nil {
 			return "", err
 		}

@@ -21,6 +21,9 @@ func TestLayout_KeyForValidParts(t *testing.T) {
 	if _, err := Key(testBox, "service", "db", testID, "manifest.json"); err != nil {
 		t.Fatalf("manifest.json refused: %v", err)
 	}
+	if _, err := Key(testBox, "service", "db", testID, SigFile); err != nil {
+		t.Fatalf("%s refused: %v", SigFile, err)
+	}
 }
 
 func TestLayout_RejectsUnsafeNamesAndIDs(t *testing.T) {
