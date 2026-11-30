@@ -108,6 +108,8 @@ type SubjectView struct {
 	Health Health      `json:"health"`
 	StatusRecord
 	LastGood *BackupView `json:"last_good"`
+	// Held is what each destination holds of it, by destination name.
+	Held map[string]Held `json:"held"`
 	// Busy is true while a job is queued, running or waiting to retry; Job is
 	// the one queued or running.
 	Busy bool `json:"busy"`
@@ -305,6 +307,7 @@ func (d *Desk) Subjects(ctx context.Context, known []SubjectRef) ([]SubjectView,
 		kind, name, _ := strings.Cut(key, "/")
 		add(kind, name)
 	}
+	held := map[string]map[string]Held{}
 	whole, err := NewPrefix(d.cfg.Store.BoxID(), "", "")
 	if err != nil {
 		return nil, err
@@ -319,12 +322,27 @@ func (d *Desk) Subjects(ctx context.Context, known []SubjectRef) ([]SubjectView,
 			continue
 		}
 		for _, o := range objs {
-			// Only a finished backup makes a subject: a stray file of a
-			// destination test or a dead job is not one.
-			if p, perr := o.Key.Path(); perr == nil && strings.HasSuffix(p, "/manifest.json") {
-				parts := strings.Split(p, "/")
-				add(parts[2], parts[3])
+			p, perr := o.Key.Path()
+			if perr != nil {
+				continue
 			}
+			parts := strings.Split(p, "/")
+			key := parts[2] + "/" + parts[3]
+			if held[key] == nil {
+				held[key] = map[string]Held{}
+			}
+			h := held[key][n]
+			h.Bytes += o.Size
+			// Only a finished backup makes a subject: a stray file of a
+			// destination test or a dead job is not one, though it takes room.
+			if strings.HasSuffix(p, "/manifest.json") {
+				add(parts[2], parts[3])
+				h.Backups++
+				if at, ok := idTime(parts[4]); ok && (h.OldestUnix == 0 || at.Unix() < h.OldestUnix) {
+					h.OldestUnix = at.Unix()
+				}
+			}
+			held[key][n] = h
 		}
 	}
 
@@ -341,7 +359,10 @@ func (d *Desk) Subjects(ctx context.Context, known []SubjectRef) ([]SubjectView,
 		ref := set[key]
 		// One unreadable record must not blank the whole overview.
 		rec, _ := StatusOf(st, ref.Kind, ref.Name) //nolint:errcheck // a zero record reads as "no backups yet"
-		v := SubjectView{Kind: ref.Kind, Name: ref.Name, StatusRecord: rec}
+		v := SubjectView{Kind: ref.Kind, Name: ref.Name, StatusRecord: rec, Held: held[key]}
+		if v.Held == nil {
+			v.Held = map[string]Held{}
+		}
 		every := ""
 		if p, ok := st.Policies[key]; ok {
 			pv := policyView(key, p)

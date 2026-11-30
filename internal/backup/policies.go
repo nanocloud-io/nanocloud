@@ -59,17 +59,43 @@ func (c *Catalog) Policies() ([]PolicyView, error) {
 	return out, nil
 }
 
+// Proposed is the schedule a new database is offered: nightly at 04:00, which
+// avoids the hour clocks change in most zones, keeping a week of nights and
+// then thinning out. It saves nothing; whoever creates the service must send
+// it back for it to take effect.
+func Proposed() Policy {
+	return Policy{Enabled: true, When: When{Every: "day", At: "04:00"}, Destination: ThisDisk,
+		Keep: Rules{Daily: 7, Weekly: 4, Monthly: 3}}
+}
+
+// CheckPolicy reports why SetPolicy would refuse p, without saving it. A caller
+// that must not start something it cannot then schedule asks first.
+func (c *Catalog) CheckPolicy(kind, name string, p Policy) error {
+	if err := checkPolicyShape(kind, name, p); err != nil {
+		return err
+	}
+	st, err := c.cfg.Store.Load()
+	if err != nil {
+		return err
+	}
+	return c.usable(st, p.Destination)
+}
+
+func checkPolicyShape(kind, name string, p Policy) error {
+	if err := CheckName(kind, name); err != nil {
+		return PolicyRefused{Reason: "That is not a valid " + kind + " name."}
+	}
+	if kind == "vm" {
+		return PolicyRefused{Reason: "VM backups are not available in this version yet."}
+	}
+	return p.Validate()
+}
+
 // SetPolicy saves p as the schedule for a subject, replacing any it had. The
 // destination is looked up under the same lock that removing one takes, so a
 // schedule cannot be saved onto a destination that is going away.
 func (c *Catalog) SetPolicy(kind, name string, p Policy) (PolicyView, error) {
-	if err := CheckName(kind, name); err != nil {
-		return PolicyView{}, PolicyRefused{Reason: "That is not a valid " + kind + " name."}
-	}
-	if kind == "vm" {
-		return PolicyView{}, PolicyRefused{Reason: "VM backups are not available in this version yet."}
-	}
-	if err := p.Validate(); err != nil {
+	if err := checkPolicyShape(kind, name, p); err != nil {
 		return PolicyView{}, err
 	}
 	key := kind + "/" + name

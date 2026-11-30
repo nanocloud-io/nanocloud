@@ -111,7 +111,8 @@ func (s *Server) handleBackupOverview(w http.ResponseWriter, r *http.Request) {
 		counts[v.Health]++
 		out = append(out, j)
 	}
-	writeJSON(w, map[string]any{"subjects": out, "destinations": nonNil(dests), "jobs": nonNil(s.backups.Jobs()), "counts": counts})
+	writeJSON(w, map[string]any{"subjects": out, "destinations": nonNil(dests), "jobs": nonNil(s.backups.Jobs()), "counts": counts,
+		"deleted_use": deletedUsage(out, dests)})
 }
 
 func (s *Server) handleJobList(w http.ResponseWriter, _ *http.Request) {

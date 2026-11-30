@@ -23,6 +23,10 @@ const (
 	sessionKeyHeader = "X-Nanocloud-Key"
 )
 
+// sessionOnlyMessage is what a token is told when it asks for what only a
+// browser session may do.
+const sessionOnlyMessage = "this needs a browser session, not an API token"
+
 // maxPasswordChecks bounds the bcrypt comparisons running at once, so a flood
 // of logins from many addresses costs a few cores, not all of them.
 const maxPasswordChecks = 4
@@ -44,7 +48,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if kind != auth.KindSession && s.sessionOnly(r) {
-		http.Error(w, "this needs a browser session, not an API token", http.StatusForbidden)
+		http.Error(w, sessionOnlyMessage, http.StatusForbidden)
 		return false
 	}
 	return true

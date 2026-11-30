@@ -1085,6 +1085,7 @@ func (s *Server) handleVMDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.dropPolicy("vm", id)
 
 	w.WriteHeader(http.StatusNoContent)
 }

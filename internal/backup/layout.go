@@ -41,6 +41,15 @@ func NewID(t time.Time) string {
 // ValidID reports whether id is a backup id.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
+// idTime is when the job that made id started.
+func idTime(id string) (time.Time, bool) {
+	if !ValidID(id) {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(idLayout, id[:len(idLayout)])
+	return t, err == nil
+}
+
 // CheckName reports whether name is a valid subject name for kind.
 func CheckName(kind, name string) error {
 	p, ok := namePatterns[kind]

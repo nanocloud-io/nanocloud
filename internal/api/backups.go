@@ -24,6 +24,7 @@ type Backups interface {
 	Policies() ([]backup.PolicyView, error)
 	SetPolicy(kind, name string, p backup.Policy) (backup.PolicyView, error)
 	RemovePolicy(kind, name string) error
+	CheckPolicy(kind, name string, p backup.Policy) error
 	PausePolicy(kind, name string, paused bool) (backup.PolicyView, error)
 	Subjects(ctx context.Context, known []backup.SubjectRef) ([]backup.SubjectView, error)
 	Summaries(subjects []backup.SubjectRef) (map[string]backup.Summary, error)
@@ -33,6 +34,7 @@ type Backups interface {
 	Restore(ctx context.Context, kind, name, id, mode string) (backup.RestoreStarted, error)
 	UndoRestore(ctx context.Context, kind, name string) (string, error)
 	DropCopy(ctx context.Context, kind, name, db string) error
+	DeleteSubject(ctx context.Context, kind, name string) (backup.DeleteResult, error)
 	Jobs() []backup.Job
 	Cancel(id string) error
 }
@@ -66,6 +68,7 @@ func (s *Server) backupRoutes() {
 	// copy, a check only reads one, and cancelling stops work in flight. None
 	// of these removes a backup that exists.
 	s.mux.HandleFunc("GET /backups", bk(s.handleBackupOverview))
+	s.mux.HandleFunc("GET /backups/proposal", bk(s.handleBackupProposal))
 	s.mux.HandleFunc("GET /backups/jobs", bk(s.handleJobList))
 	s.mux.HandleFunc("DELETE /backups/jobs/{id}", bk(s.handleJobCancel))
 	s.mux.HandleFunc("GET /backups/service/{name}", bk(s.handleBackupsOf("service")))

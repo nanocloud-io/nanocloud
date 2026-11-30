@@ -168,6 +168,7 @@ var destRoutes = []destRoute{
 	{http.MethodPost, "/backups/vm/x/policy/pause", "", true},
 	// A token may do what can be undone, and look at everything.
 	{http.MethodGet, "/backups", "", false},
+	{http.MethodGet, "/backups/proposal?recipe=postgres", "", false},
 	{http.MethodGet, "/backups/jobs", "", false},
 	{http.MethodDelete, "/backups/jobs/j-00000000", "", false},
 	{http.MethodGet, "/backups/service/x", "", false},
@@ -196,7 +197,8 @@ var (
 
 // pattern is the mux pattern a row's path is registered under.
 func (rt destRoute) pattern() string {
-	p := strings.Replace(rt.path, "/x", "/{name}", 1)
+	path, _, _ := strings.Cut(rt.path, "?")
+	p := strings.Replace(path, "/x", "/{name}", 1)
 	p = idSegment.ReplaceAllString(p, "/{id}/")
 	p = jobSegment.ReplaceAllString(p, "/{id}")
 	p = dbSegment.ReplaceAllString(p, "/copies/{db}")
@@ -246,6 +248,15 @@ func TestBackupRoutes_SessionOnly(t *testing.T) {
 	}
 	if rec := f.as(false, http.MethodGet, "/backups/destinations", ""); rec.Code != http.StatusOK {
 		t.Errorf("token listing = %d", rec.Code)
+	}
+	// Two requests are not routes of their own but carry a session-only choice.
+	for name, tc := range map[string]struct{ method, path, body string }{
+		"a schedule chosen at create":    {http.MethodPost, "/services", `{"name":"x","recipe":"postgres","size":"small","backup":` + nightlyBody("this-disk") + `}`},
+		"backups deleted with a service": {http.MethodDelete, "/services/db", `{"delete_backups":true,"confirm":"db"}`},
+	} {
+		if rec := f.as(false, tc.method, tc.path, tc.body); rec.Code != http.StatusForbidden {
+			t.Errorf("token with %s = %d, want 403", name, rec.Code)
+		}
 	}
 }
 

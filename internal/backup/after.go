@@ -330,22 +330,7 @@ func (r *Runner) catalog(ctx context.Context, d Destination, kind, subject strin
 	if err != nil {
 		return nil, nil, err
 	}
-	files := make(map[string][]ObjectKey)
-	manifests := make(map[string]ObjectKey)
-	for _, o := range objs {
-		path, kerr := o.Key.Path()
-		if kerr != nil {
-			continue
-		}
-		parts := strings.Split(path, "/")
-		id := parts[4]
-		if parts[5] == "manifest.json" {
-			manifests[id] = o.Key
-			files[id] = append([]ObjectKey{o.Key}, files[id]...)
-		} else {
-			files[id] = append(files[id], o.Key)
-		}
-	}
+	files, manifests := groupFiles(objs)
 	var items []Item
 	for id, mk := range manifests {
 		it := Item{Subject: Subject{kind, subject}, ID: id}
@@ -375,4 +360,25 @@ func readManifest(ctx context.Context, d Destination, k ObjectKey) (Manifest, er
 		return Manifest{}, err
 	}
 	return Decode(data)
+}
+
+// groupFiles sorts a subject's objects by backup id, each id's manifest first,
+// and picks out the manifests: only an id with one is a finished backup.
+func groupFiles(objs []Object) (files map[string][]ObjectKey, manifests map[string]ObjectKey) {
+	files, manifests = make(map[string][]ObjectKey), make(map[string]ObjectKey)
+	for _, o := range objs {
+		path, kerr := o.Key.Path()
+		if kerr != nil {
+			continue
+		}
+		parts := strings.Split(path, "/")
+		id := parts[4]
+		if parts[5] == "manifest.json" {
+			manifests[id] = o.Key
+			files[id] = append([]ObjectKey{o.Key}, files[id]...)
+		} else {
+			files[id] = append(files[id], o.Key)
+		}
+	}
+	return files, manifests
 }
