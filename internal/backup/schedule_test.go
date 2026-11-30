@@ -223,3 +223,22 @@ func TestNextRun_LastRunInTheFuture(t *testing.T) {
 		t.Error("not due on the first night after the record was corrected")
 	}
 }
+
+func TestDescribe(t *testing.T) {
+	for name, tc := range map[string]struct {
+		w    When
+		r    Rules
+		want string
+	}{
+		"nightly":         {nightly, Rules{Daily: 7, Weekly: 4, Monthly: 3}, "Every night at 04:00, keep 7 daily, 4 weekly, 3 monthly"},
+		"every day named": {When{Every: "day", At: "04:00", Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}}, Rules{}, "Every night at 04:00"},
+		"weekly":          {When{Every: "week", At: "02:30", Days: []string{"sun"}}, Rules{Weekly: 4}, "Every Sunday at 02:30, keep 4 weekly"},
+		"some days":       {When{Every: "day", At: "01:00", Days: []string{"fri", "mon", "wed"}}, Rules{Daily: 2}, "Every Monday, Wednesday and Friday at 01:00, keep 2 daily"},
+		"two days":        {When{Every: "day", At: "01:00", Days: []string{"sat", "sun"}}, Rules{}, "Every Saturday and Sunday at 01:00"},
+		"not a schedule":  {When{Every: "hour", At: "01:00"}, Rules{}, ""},
+	} {
+		if got := Describe(tc.w, tc.r); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}

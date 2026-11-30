@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -206,9 +205,8 @@ func (c *Catalog) Usable() map[string]Destination {
 // usedBy names the subjects whose policy writes to dest.
 func usedBy(st State, dest string) []string {
 	users := []string{}
-	for key, raw := range st.Policies {
-		var p Policy
-		if json.Unmarshal(raw, &p) == nil && p.Destination == dest {
+	for key, p := range st.Policies {
+		if p.Destination == dest {
 			_, name, _ := strings.Cut(key, "/")
 			users = append(users, name)
 		}

@@ -51,7 +51,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // sessionOnly reports whether a request manages the credentials themselves,
-// or where backups go. A token may not: one that leaked could otherwise mint
+// or where backups go and when. A token may not: one that leaked could otherwise mint
 // its own replacements, guess the password with no limiter in the way, or
 // point backups somewhere its holder can read them.
 func (s *Server) sessionOnly(r *http.Request) bool {
@@ -59,7 +59,10 @@ func (s *Server) sessionOnly(r *http.Request) bool {
 	switch pattern {
 	case "POST /auth/password", "POST /auth/tokens", "DELETE /auth/tokens/{id}",
 		"POST /backups/destinations", "PATCH /backups/destinations/{name}",
-		"DELETE /backups/destinations/{name}", "POST /backups/destinations/test":
+		"DELETE /backups/destinations/{name}", "POST /backups/destinations/test",
+		"PUT /backups/service/{name}/policy", "DELETE /backups/service/{name}/policy",
+		"POST /backups/service/{name}/policy/pause", "PUT /backups/vm/{name}/policy",
+		"DELETE /backups/vm/{name}/policy", "POST /backups/vm/{name}/policy/pause":
 		return true
 	}
 	return false

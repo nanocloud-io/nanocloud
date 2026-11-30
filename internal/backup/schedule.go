@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -44,18 +45,18 @@ func (w When) Validate() error {
 
 func (w When) parse() (h, m int, days map[time.Weekday]bool, err error) {
 	if w.Every != "day" && w.Every != "week" {
-		return 0, 0, nil, fmt.Errorf("schedule: every must be \"day\" or \"week\", got %q", w.Every)
+		return 0, 0, nil, errors.New(`schedule: every must be "day" or "week"`)
 	}
 	// Sscanf accepts trailing text, so the round trip is what rejects "04:00:30".
 	if _, err := fmt.Sscanf(w.At, "%d:%d", &h, &m); err != nil || h < 0 || h > 23 || m < 0 || m > 59 ||
 		fmt.Sprintf("%02d:%02d", h, m) != w.At {
-		return 0, 0, nil, fmt.Errorf("schedule: at must be HH:MM, got %q", w.At)
+		return 0, 0, nil, errors.New("schedule: at must be HH:MM, such as 04:00")
 	}
 	days = make(map[time.Weekday]bool)
 	for _, name := range w.Days {
 		d, ok := weekdays[strings.ToLower(name)]
 		if !ok {
-			return 0, 0, nil, fmt.Errorf("schedule: unknown day %q", name)
+			return 0, 0, nil, errors.New("schedule: days are mon, tue, wed, thu, fri, sat or sun")
 		}
 		days[d] = true
 	}
@@ -170,4 +171,69 @@ func settled(states map[string]VMState, since, now time.Time) bool {
 		}
 	}
 	return true
+}
+
+// Run is one upcoming scheduled instant. ClockChange is set when the box's
+// clocks change on that run's day, so a time that looks off by an hour has an
+// explanation.
+type Run struct {
+	At          time.Time
+	ClockChange bool
+}
+
+// Upcoming returns the next n runs of w after now, each computed by nextRun
+// from the one before, so it can only show what the scheduler will do.
+func Upcoming(w When, now time.Time, loc *time.Location, n int) ([]Run, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	runs := make([]Run, 0, n)
+	for t := now; len(runs) < n; {
+		next, err := nextRun(w, t, t, loc)
+		if err != nil {
+			return nil, err
+		}
+		y, m, d := next.In(loc).Date()
+		_, before := time.Date(y, m, d, 0, 0, 0, 0, loc).Zone()
+		_, after := time.Date(y, m, d+1, 0, 0, 0, 0, loc).Zone()
+		runs = append(runs, Run{At: next, ClockChange: before != after})
+		t = next
+	}
+	return runs, nil
+}
+
+// Describe says a schedule in a sentence: "Every night at 04:00, keep 7
+// daily, 4 weekly, 3 monthly". Zero rules leave the keep clause out.
+func Describe(w When, r Rules) string {
+	_, _, days, err := w.parse()
+	if err != nil {
+		return ""
+	}
+	s := "Every night"
+	if len(days) < len(weekdays) {
+		var names []string
+		for _, d := range []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday, time.Sunday} {
+			if days[d] {
+				names = append(names, d.String())
+			}
+		}
+		s = "Every " + strings.Join(names, ", ")
+		if i := strings.LastIndex(s, ", "); i >= 0 {
+			s = s[:i] + " and" + s[i+1:]
+		}
+	}
+	s += " at " + w.At
+	var keep []string
+	for _, t := range []struct {
+		n    int
+		word string
+	}{{r.Daily, "daily"}, {r.Weekly, "weekly"}, {r.Monthly, "monthly"}} {
+		if t.n > 0 {
+			keep = append(keep, fmt.Sprintf("%d %s", t.n, t.word))
+		}
+	}
+	if len(keep) > 0 {
+		s += ", keep " + strings.Join(keep, ", ")
+	}
+	return s
 }

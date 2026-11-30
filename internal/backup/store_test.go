@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,7 +56,7 @@ func TestStore_BoxIDIsStable(t *testing.T) {
 		t.Fatalf("box id %q, want b-<6 hex>", first.BoxID())
 	}
 	if err = first.Update(func(st *State) error {
-		st.Policies = map[string]json.RawMessage{"service/db": json.RawMessage(`{}`)}
+		st.Policies = map[string]Policy{"service/db": {}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

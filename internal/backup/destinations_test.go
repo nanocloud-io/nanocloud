@@ -49,11 +49,10 @@ func usePolicy(t *testing.T, s *Store, key, dest string) {
 	t.Helper()
 	if err := s.Update(func(st *State) error {
 		if st.Policies == nil {
-			st.Policies = map[string]json.RawMessage{}
+			st.Policies = map[string]Policy{}
 		}
-		raw, err := json.Marshal(Policy{Enabled: true, Destination: dest})
-		st.Policies[key] = raw
-		return err
+		st.Policies[key] = Policy{Enabled: true, Destination: dest}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

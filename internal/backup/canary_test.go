@@ -59,7 +59,7 @@ func TestSecretsCanary_BackupsJSONKeepsKeysInTheirOwnField(t *testing.T) {
 	s3 := c.Plant("s3-secret-key")
 	if err := s.Update(func(st *State) error {
 		st.Keys = map[string]secret{"s3": secret(s3)}
-		st.Policies = map[string]json.RawMessage{"vm/web": json.RawMessage(`{"paused":false}`)}
+		st.Policies = map[string]Policy{"vm/web": {}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

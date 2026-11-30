@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/nanocloud-io/nanocloud/internal/backup"
 )
@@ -20,6 +21,10 @@ type Backups interface {
 	Remove(name string) error
 	Test(ctx context.Context, name string) (backup.TestResult, error)
 	TestFolder(ctx context.Context, path string) (backup.TestResult, error)
+	Policies() ([]backup.PolicyView, error)
+	SetPolicy(kind, name string, p backup.Policy) (backup.PolicyView, error)
+	RemovePolicy(kind, name string) error
+	PausePolicy(kind, name string, paused bool) (backup.PolicyView, error)
 }
 
 // backupRoutes registers the destination routes. Every one that changes a
@@ -34,6 +39,18 @@ func (s *Server) backupRoutes() {
 	s.mux.HandleFunc("PATCH /backups/destinations/{name}", bk(s.handleDestinationEdit))
 	s.mux.HandleFunc("DELETE /backups/destinations/{name}", bk(s.handleDestinationRemove))
 	s.mux.HandleFunc("POST /backups/destinations/test", bk(s.handleDestinationTest))
+
+	// A schedule decides where backups go and for how long they are kept, so
+	// changing one is as much a session's job as changing a destination. The
+	// preview is pure and may be asked by anyone who can read.
+	s.mux.HandleFunc("GET /backups/policies", bk(s.handlePolicyList))
+	s.mux.HandleFunc("POST /backups/policy-preview", s.handlePolicyPreview)
+	s.mux.HandleFunc("PUT /backups/service/{name}/policy", bk(s.handlePolicySet("service")))
+	s.mux.HandleFunc("DELETE /backups/service/{name}/policy", bk(s.handlePolicyRemove("service")))
+	s.mux.HandleFunc("POST /backups/service/{name}/policy/pause", bk(s.handlePolicyPause("service")))
+	s.mux.HandleFunc("PUT /backups/vm/{name}/policy", bk(s.handlePolicySet("vm")))
+	s.mux.HandleFunc("DELETE /backups/vm/{name}/policy", bk(s.handlePolicyRemove("vm")))
+	s.mux.HandleFunc("POST /backups/vm/{name}/policy/pause", bk(s.handlePolicyPause("vm")))
 }
 
 // destinationBody is every field a destination request may carry. Unknown
@@ -73,7 +90,12 @@ func cleanFolder(w http.ResponseWriter, path string) (string, bool) {
 func writeBackupError(w http.ResponseWriter, err error) {
 	var refused backup.FolderRefused
 	var inUse *backup.InUseError
+	var refusedPolicy backup.PolicyRefused
 	switch {
+	case errors.As(err, &refusedPolicy):
+		http.Error(w, refusedPolicy.Reason, http.StatusUnprocessableEntity)
+	case errors.Is(err, backup.ErrPolicyUnknown):
+		http.Error(w, "that subject has no schedule", http.StatusNotFound)
 	case errors.Is(err, backup.ErrNonLocalFolder):
 		http.Error(w, backup.NonLocalMessage, http.StatusUnprocessableEntity)
 	case errors.As(err, &refused):
@@ -192,4 +214,129 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, res)
+}
+
+// previewRuns is how many upcoming runs the editor shows.
+const previewRuns = 5
+
+// decodeStrict reads one JSON object into v, refusing unknown fields. The
+// error text is fixed, since a decoder's can quote the body.
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any, fields string) bool {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		http.Error(w, "invalid request: the fields are "+fields, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handlePolicyList(w http.ResponseWriter, _ *http.Request) {
+	list, err := s.backups.Policies()
+	if err != nil {
+		writeBackupError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"policies": nonNil(list)})
+}
+
+// handlePolicySet handles PUT /backups/{kind}/{name}/policy: the body is the
+// whole schedule and replaces any the subject had.
+func (s *Server) handlePolicySet(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var p backup.Policy
+		if !decodeStrict(w, r, &p, "enabled, when, destination, keep and paused") {
+			return
+		}
+		if err := backup.CheckName(kind, name); err != nil {
+			http.Error(w, "that is not a valid "+kind+" name", http.StatusBadRequest)
+			return
+		}
+		if err := p.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		v, err := s.backups.SetPolicy(kind, name, p)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		writeJSON(w, v)
+	}
+}
+
+func (s *Server) handlePolicyRemove(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.backups.RemovePolicy(kind, r.PathValue("name")); err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// handlePolicyPause handles POST /backups/{kind}/{name}/policy/pause. No body
+// pauses; {"paused": false} resumes.
+func (s *Server) handlePolicyPause(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b := struct {
+			Paused bool `json:"paused"`
+		}{Paused: true}
+		if r.ContentLength != 0 && !decodeStrict(w, r, &b, "paused") {
+			return
+		}
+		v, err := s.backups.PausePolicy(kind, r.PathValue("name"), b.Paused)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		writeJSON(w, v)
+	}
+}
+
+// handlePolicyPreview handles POST /backups/policy-preview {when, keep?}: the
+// sentence and the next five runs on the host's clock, from the scheduler's
+// own arithmetic. Nothing is saved.
+func (s *Server) handlePolicyPreview(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		When backup.When `json:"when"`
+		// Keep is optional: without it the sentence has no keep clause.
+		Keep *backup.Rules `json:"keep"`
+	}
+	if !decodeStrict(w, r, &b, "when and keep") {
+		return
+	}
+	keep := backup.Rules{Daily: 1}
+	if b.Keep != nil {
+		keep = *b.Keep
+	}
+	if err := (backup.Policy{When: b.When, Keep: keep}).Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if b.Keep == nil {
+		keep = backup.Rules{}
+	}
+	now := s.clock()
+	runs, err := backup.Upcoming(b.When, now, now.Location(), previewRuns)
+	if err != nil {
+		writeBackupError(w, err)
+		return
+	}
+	type run struct {
+		At   string `json:"at"`
+		Unix int64  `json:"unix"`
+		Note string `json:"note,omitempty"`
+	}
+	out := make([]run, len(runs))
+	for i, u := range runs {
+		out[i] = run{At: u.At.In(now.Location()).Format(time.RFC3339), Unix: u.At.Unix()}
+		if u.ClockChange {
+			out[i].Note = "clocks change that night; it still runs once"
+		}
+	}
+	name, offset := zoneOf(now)
+	writeJSON(w, map[string]any{"sentence": backup.Describe(b.When, keep), "timezone": name,
+		"utc_offset_seconds": offset, "runs": out})
 }

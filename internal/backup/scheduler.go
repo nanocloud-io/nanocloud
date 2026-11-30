@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -111,12 +110,9 @@ func (s *Scheduler) Tick(ctx context.Context) {
 // consider decides one policy.
 func (s *Scheduler) consider(st State, key string, states map[string]VMState) error {
 	kind, name, ok := strings.Cut(key, "/")
-	var p Policy
+	p := st.Policies[key]
 	if !ok {
 		return fmt.Errorf("policy %q is not <kind>/<name>", key)
-	}
-	if err := json.Unmarshal(st.Policies[key], &p); err != nil {
-		return fmt.Errorf("policy %q is unreadable: %w", key, err)
 	}
 	if !p.Enabled || p.Paused || s.r.Busy(kind, name) {
 		return nil

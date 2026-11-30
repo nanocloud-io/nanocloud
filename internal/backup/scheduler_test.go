@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -60,16 +59,13 @@ func newSched(t *testing.T, now, since time.Time) *schedRig {
 
 func (g *schedRig) policy(subject string, p Policy) {
 	g.t.Helper()
-	raw, err := json.Marshal(p)
-	if err == nil {
-		err = g.store.Update(func(st *State) error {
-			if st.Policies == nil {
-				st.Policies = map[string]json.RawMessage{}
-			}
-			st.Policies["service/"+subject] = raw
-			return nil
-		})
-	}
+	err := g.store.Update(func(st *State) error {
+		if st.Policies == nil {
+			st.Policies = map[string]Policy{}
+		}
+		st.Policies["service/"+subject] = p
+		return nil
+	})
 	if err != nil {
 		g.t.Fatal(err)
 	}
