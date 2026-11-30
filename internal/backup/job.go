@@ -37,6 +37,7 @@ const (
 	StepUpload = "upload"
 	StepSign   = "sign"
 	StepCommit = "commit"
+	StepVerify = "verify"
 )
 
 // Request asks for one backup.
@@ -66,6 +67,9 @@ type Job struct {
 	QueuedUnix   int64    `json:"queued_unix"`
 	StartedUnix  int64    `json:"started_unix,omitempty"`
 	FinishedUnix int64    `json:"finished_unix,omitempty"`
+
+	// Verify is the restore drill's outcome, once there is one.
+	Verify VerifyResult `json:"verify,omitempty"`
 }
 
 // job is the runner's own record of a Job. Runner.mu guards the embedded Job,

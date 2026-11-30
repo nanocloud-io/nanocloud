@@ -38,6 +38,8 @@ type Config struct {
 	// StagingDir is <state>/backups/.staging; each job gets a directory in it.
 	StagingDir string
 	Dumper     Dumper
+	// Restorer runs the restore drill that follows every database backup.
+	Restorer Restorer
 	// Redactor scrubs every log line and recorded error. It is seeded from
 	// the store before each job; nil means a new one.
 	Redactor *Redactor
@@ -45,8 +47,9 @@ type Config struct {
 	Hostname string
 	Version  string
 	Now      func() time.Time
-	// Timeout replaces DumpTimeout, for tests.
-	Timeout time.Duration
+	// Timeout replaces DumpTimeout, and DrillTimeout replaces its namesake, for tests.
+	Timeout      time.Duration
+	DrillTimeout time.Duration
 }
 
 // Runner runs backup jobs one at a time. It never starts or stops a VM: the
@@ -67,8 +70,8 @@ type Runner struct {
 
 // New returns a Runner; start it with Run.
 func New(cfg Config) (*Runner, error) {
-	if cfg.Store == nil || cfg.StagingDir == "" || cfg.Dumper == nil {
-		return nil, errors.New("backup: runner needs a store, a staging directory and a dumper")
+	if cfg.Store == nil || cfg.StagingDir == "" || cfg.Dumper == nil || cfg.Restorer == nil {
+		return nil, errors.New("backup: runner needs a store, a staging directory, a dumper and a restorer")
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -107,6 +110,9 @@ func (r *Runner) Submit(req Request) (string, error) {
 	j.ID = "j-" + hex.EncodeToString(b[:])
 	j.Kind, j.Subject, j.Trigger = req.Kind, req.Subject, req.Trigger
 	j.State, j.Steps = JobQueued, []string{StepDump, StepUpload, StepSign, StepCommit}
+	if req.Kind == "service" {
+		j.Steps = append(j.Steps, StepVerify)
+	}
 	j.QueuedUnix = r.cfg.Now().Unix()
 	r.jobs = append(r.jobs, j)
 	r.trim()
@@ -485,6 +491,22 @@ func (r *Runner) runService(j *job) (err error) {
 		return fmt.Errorf("upload: %w", err)
 	}
 	put = append(put, manKey)
+
+	// A drill that is cancelled or cannot read staging has no verdict, so the
+	// job fails like any other and takes the backup with it.
+	r.setStep(j, StepVerify)
+	v, err := r.drill(ctx, j, info, staged)
+	if err != nil {
+		return err
+	}
+	// A verdict, even a bad one, keeps the backup: it may still be the best
+	// copy there is. It just must not count as good.
+	put = nil
+	r.setVerify(j, v.Result)
+	r.putVerify(ctx, j, id, v)
+	if v.Result == VerifyFailed {
+		return fmt.Errorf("the backup was kept but failed its test restore: %s", v.Reason)
+	}
 
 	// The backup is complete from here, so a failure to note it must not
 	// undo it.

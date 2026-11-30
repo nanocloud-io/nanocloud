@@ -117,6 +117,7 @@ type rig struct {
 	dest  *failDest
 	stage string
 	dump  *fakeDumper
+	rs    *fakeRestorer
 	clk   *clock
 	r     *Runner
 }
@@ -125,10 +126,10 @@ func newRig(t *testing.T, fn dumpFunc, mod ...func(*Config)) *rig {
 	t.Helper()
 	g := &rig{t: t, store: openStore(t), mem: NewMemDestination(Placement{Level: 1}),
 		stage: filepath.Join(t.TempDir(), "backups", ".staging"),
-		dump:  &fakeDumper{fn: fn, entered: make(chan struct{}, 16)},
-		clk:   &clock{t: time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)}}
+		dump:  &fakeDumper{fn: fn, entered: make(chan struct{}, 16)}, rs: newFakeRestorer(),
+		clk: &clock{t: time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)}}
 	g.dest = &failDest{Destination: g.mem}
-	cfg := Config{Store: g.store, StagingDir: g.stage, Dumper: g.dump, Hostname: "closet",
+	cfg := Config{Store: g.store, StagingDir: g.stage, Dumper: g.dump, Restorer: g.rs, Hostname: "closet",
 		Version: "v0.1.97", Now: g.clk.now}
 	for _, m := range mod {
 		m(&cfg)
@@ -328,7 +329,7 @@ func TestBackup_ContainsOnlyAllowlistedFiles(t *testing.T) {
 			continue
 		}
 		file := p[strings.LastIndex(p, "/")+1:]
-		if file != "manifest.json" && file != SigFile && CheckFile("service", file) != nil {
+		if file != "manifest.json" && file != SigFile && file != "verify.json" && CheckFile("service", file) != nil {
 			t.Errorf("stored %s, a file a service backup may not hold (%v)", p, k)
 		}
 	}
@@ -375,7 +376,7 @@ func TestRunner_SuccessWritesSignedManifestLast(t *testing.T) {
 		t.Fatalf("job ended %s: %s", job.State, job.Error)
 	}
 
-	if want := []string{"dump.pgdump", SigFile, "manifest.json"}; !slices.Equal(g.dest.files(), want) {
+	if want := []string{"dump.pgdump", SigFile, "manifest.json", "verify.json"}; !slices.Equal(g.dest.files(), want) {
 		t.Fatalf("stored %v, want %v", g.dest.files(), want)
 	}
 	var rec InflightRecord
