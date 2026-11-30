@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nanocloud-io/nanocloud/internal/config"
@@ -113,4 +115,30 @@ func TestOpenRefusesANewerFile(t *testing.T) {
 	if _, err := Open(path); !errors.Is(err, ErrSchemaTooNew) {
 		t.Errorf("Open = %v, want ErrSchemaTooNew", err)
 	}
+}
+
+// settings.json is written 0644, so backup config and keys must never land
+// in it; they belong in the 0600 backups.json.
+func TestSettings_HasNoBackupFields(t *testing.T) {
+	banned := []string{"backup", "destination", "polic", "secret", "key", "recipient", "credential", "retention", "schedule"}
+	var walk func(reflect.Type, string)
+	walk = func(typ reflect.Type, at string) {
+		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Map {
+			typ = typ.Elem()
+		}
+		if typ.Kind() != reflect.Struct {
+			return
+		}
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			name := strings.ToLower(f.Name + " " + f.Tag.Get("json"))
+			for _, b := range banned {
+				if strings.Contains(name, b) {
+					t.Errorf("%s.%s looks like backup state (%q)", at, f.Name, b)
+				}
+			}
+			walk(f.Type, at+"."+f.Name)
+		}
+	}
+	walk(reflect.TypeFor[Settings](), "Settings")
 }
