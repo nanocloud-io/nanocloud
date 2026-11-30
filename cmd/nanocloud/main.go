@@ -23,6 +23,7 @@ import (
 	nanocloud "github.com/nanocloud-io/nanocloud"
 	"github.com/nanocloud-io/nanocloud/internal/api"
 	"github.com/nanocloud-io/nanocloud/internal/auth"
+	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/cloudinit"
 	"github.com/nanocloud-io/nanocloud/internal/config"
 	"github.com/nanocloud-io/nanocloud/internal/events"
@@ -201,6 +202,15 @@ func cmdServe(args []string) error {
 		svcManager = nil
 	}
 
+	// Backups sit beside the other state. Anything that stops them being set
+	// up leaves bk nil, which only switches them off.
+	var pools []string
+	for _, p := range settingsStore.Get().StoragePools(cfg) {
+		pools = append(pools, p.Path)
+	}
+	bk := newBackups(backupDeps{StateDir: stateDir, Pools: pools, Services: svcManager, Events: eventRing,
+		States: func() map[string]backup.VMState { return vmStates(loop.States()) }})
+
 	authStore := auth.New(filepath.Join(stateDir, "auth.json"))
 	if set, authErr := authStore.PasswordSet(); authErr != nil {
 		log.Fatalf("auth: %v\n\nMove %s aside and run `sudo nanocloud passwd` to set a new password.", authErr, authStore.Path())
@@ -246,13 +256,13 @@ func cmdServe(args []string) error {
 		},
 	})
 
-	return runServer(srv, vmManager, loop, sampler, svcManager, *addr, tlsConfig)
+	return runServer(srv, vmManager, loop, sampler, svcManager, bk, *addr, tlsConfig)
 }
 
 // runServer serves srv until SIGINT or SIGTERM, then shuts down the HTTP
 // server, bounded by shutdownTimeout, and closes the backend. loop, sampler
-// and svc share the same signal context; svc may be nil.
-func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.Loop, sampler *stats.Sampler, svc *services.Manager, addr string, tlsConfig *tls.Config) error {
+// and svc share the same signal context; svc and bk may be nil.
+func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.Loop, sampler *stats.Sampler, svc *services.Manager, bk *backupSystem, addr string, tlsConfig *tls.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -301,6 +311,15 @@ func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.L
 		go func() {
 			defer wg.Done()
 			svc.Run(ctx)
+		}()
+	}
+
+	// After the loop, whose settled state the scheduler waits for.
+	if bk != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			bk.run(ctx)
 		}()
 	}
 

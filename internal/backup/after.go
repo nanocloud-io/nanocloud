@@ -20,11 +20,13 @@ const (
 	KindAtRisk       = "backup.at_risk"
 	KindVerified     = "backup.verified"
 	KindVerifyFailed = "backup.verify_failed"
+	KindInterrupted  = "backup.interrupted"
 )
 
 // Event levels, matching the feed's.
 const (
 	LevelInfo  = "info"
+	LevelWarn  = "warn"
 	LevelError = "error"
 )
 
@@ -185,7 +187,12 @@ func (r *Runner) recordFailure(s Job, final bool) (failures int, err error) {
 }
 
 func (r *Runner) updateStatus(kind, subject string, fn func(*StatusRecord)) error {
-	return r.cfg.Store.Update(func(st *State) error {
+	return setStatus(r.cfg.Store, kind, subject, fn)
+}
+
+// setStatus applies fn to one subject's record in backups.json.
+func setStatus(store *Store, kind, subject string, fn func(*StatusRecord)) error {
+	return store.Update(func(st *State) error {
 		raw, err := merge(st.Status[kind+"/"+subject], fn)
 		if err != nil {
 			return err
