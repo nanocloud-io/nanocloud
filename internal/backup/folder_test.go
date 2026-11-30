@@ -17,6 +17,13 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/storage"
 )
 
+// localProbe stands in for the host: a fixed ext4 disk, so tests do not
+// depend on what the machine running them keeps its temp directory on.
+func localProbe(dir string) Evidence {
+	dev, _ := FolderDev(dir) //nolint:errcheck // a zero Dev only makes the placement level 1
+	return Evidence{Dev: dev, FS: "ext4", Media: MediaFixed}
+}
+
 func newTestFolder(t *testing.T) (*Folder, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -24,7 +31,7 @@ func newTestFolder(t *testing.T) (*Folder, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := NewFolder(FolderSpec{Root: root, Dev: dev})
+	f, err := NewFolder(FolderSpec{Root: root, Dev: dev, Probe: localProbe})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +296,7 @@ func TestFolder_DoesNotFollowSymlinkOutOfRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := NewFolder(FolderSpec{Root: root, Dev: dev})
+	f, err := NewFolder(FolderSpec{Root: root, Dev: dev, Probe: localProbe})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +373,7 @@ func TestNewFolder_RefusesBadRoots(t *testing.T) {
 		}
 	}
 	// Beside a pool, or below the state dir, is fine.
-	if _, err := NewFolder(FolderSpec{Root: d, Pools: []string{pool}, StateDir: filepath.Dir(d)}); err != nil {
+	if _, err := NewFolder(FolderSpec{Root: d, Pools: []string{pool}, StateDir: filepath.Dir(d), Probe: localProbe}); err != nil {
 		t.Errorf("NewFolder refused a good root: %v", err)
 	}
 }
@@ -387,5 +394,50 @@ func TestFolder_ListSkipsEntriesThatAreNotRegularFiles(t *testing.T) {
 	gp, _ := good.Path()
 	if got := tList(t, f, tPrefix(t, "", "")); len(got) != 1 || got[0] != gp {
 		t.Errorf("List = %v, want only %s", got, gp)
+	}
+}
+
+// Until encryption exists, plaintext must not be written anywhere that can
+// leave the box, so a non-local folder is refused when it is saved.
+func TestFolder_RefusesNonLocalBeforeEncryption(t *testing.T) {
+	for name, e := range map[string]Evidence{
+		"nfs share":    {Dev: 99, FS: "nfs"},
+		"usb disk":     {Dev: 99, FS: "ext4", Media: MediaRemovable},
+		"cannot tell":  {},
+		"unknown disk": {Dev: 99, FS: "weirdfs", Media: MediaFixed},
+	} {
+		_, err := NewFolder(FolderSpec{Root: t.TempDir(), Probe: func(string) Evidence { return e }})
+		if !errors.Is(err, ErrNonLocalFolder) {
+			t.Errorf("%s: NewFolder err = %v, want ErrNonLocalFolder", name, err)
+		}
+	}
+}
+
+// Locate reports what was computed from the disks, not a fixed claim.
+func TestFolder_LocateReportsPlacement(t *testing.T) {
+	root, pool := t.TempDir(), t.TempDir()
+	dev, err := FolderDev(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		poolDev uint64
+		want    Placement
+	}{
+		"pool on the same device": {dev, Placement{Level: 1}},
+		"pool on another device":  {dev + 1, Placement{Level: 2}},
+	} {
+		f, err := NewFolder(FolderSpec{Root: root, Pools: []string{pool}, Probe: func(d string) Evidence {
+			if d == pool {
+				return Evidence{Dev: c.poolDev}
+			}
+			return localProbe(d)
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Locate(); got != c.want {
+			t.Errorf("%s: Locate = %+v, want %+v", name, got, c.want)
+		}
 	}
 }

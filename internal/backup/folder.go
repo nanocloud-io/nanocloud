@@ -27,6 +27,9 @@ var (
 	// ErrBelowReserve means writing on would leave the destination with less
 	// free space than the reserve kept for the guests.
 	ErrBelowReserve = errors.New("backup: not enough free space left at the destination")
+	// ErrNonLocalFolder refuses a folder whose disk can leave this box. It
+	// goes when encryption does; until then plaintext must not be put there.
+	ErrNonLocalFolder = errors.New("backup: this disk can be carried away or is shared over the network, so its backups must be encrypted. Nano Cloud can't encrypt backups yet in this version")
 )
 
 const (
@@ -67,14 +70,18 @@ type FolderSpec struct {
 	// directory. Backups may not live in a pool or be the state directory.
 	Pools    []string
 	StateDir string
+	// Probe reports what is known of a directory's disk; nil asks the host.
+	// Tests set it so the result does not depend on the machine.
+	Probe func(dir string) Evidence
 }
 
 // Folder is a Destination that keeps backups as plain files below a
 // directory, so they can be read without Nano Cloud. It is safe for
 // concurrent use; it holds no state beyond what is on disk.
 type Folder struct {
-	root string
-	dev  uint64
+	root  string
+	dev   uint64
+	place Placement
 
 	// The fields below are what tests replace.
 	space      func() (free, total int64, err error)
@@ -117,12 +124,38 @@ func NewFolder(s FolderSpec) (*Folder, error) {
 	if s.StateDir != "" && filepath.Clean(s.StateDir) == s.Root {
 		return nil, fmt.Errorf("backup: folder %q is the state directory", s.Root)
 	}
-	f := &Folder{root: s.Root, dev: s.Dev, reserve: defaultReserve, checkEvery: checkEvery}
+	probe := s.Probe
+	if probe == nil {
+		probe = gatherEvidence
+	}
+	place := Place(probe(s.Root), sourceDevs(probe, s.Pools, s.StateDir))
+	if place.NonLocal {
+		return nil, ErrNonLocalFolder
+	}
+	f := &Folder{root: s.Root, dev: s.Dev, place: place, reserve: defaultReserve, checkEvery: checkEvery}
 	f.space = func() (int64, int64, error) {
 		free, total, err := storage.FreeSpace(f.root)
 		return int64(free), int64(total), err //nolint:gosec // disk sizes fit in int64
 	}
 	return f, nil
+}
+
+// sourceDevs returns the st_dev of every disk the subject lives on. If any
+// of them cannot be read it returns none, which Place treats as "no proof
+// the folder is elsewhere".
+func sourceDevs(probe func(string) Evidence, dirs []string, stateDir string) []uint64 {
+	if stateDir != "" {
+		dirs = append(dirs[:len(dirs):len(dirs)], stateDir)
+	}
+	var devs []uint64
+	for _, d := range dirs {
+		e := probe(d)
+		if e.Dev == 0 {
+			return nil
+		}
+		devs = append(devs, e.Dev)
+	}
+	return devs
 }
 
 // defaultReserve is the larger of 5 GiB and 5% of the filesystem.
@@ -407,10 +440,7 @@ func (f *Folder) Space(ctx context.Context) (free, total int64, known bool, err 
 }
 
 // Locate implements Destination.
-// shortcut: every folder reports level 1, the claim that cannot be false;
-// placement from st_dev and the filesystem type replaces it with the
-// local/non-local classification.
-func (f *Folder) Locate() Placement { return Placement{Level: 1} }
+func (f *Folder) Locate() Placement { return f.place }
 
 // Sweep removes what a dead job of this box left behind: its staging files,
 // and backup folders that never got a manifest.json. It returns how many it
