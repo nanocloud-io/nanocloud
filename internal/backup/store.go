@@ -23,10 +23,11 @@ var ErrSchemaTooNew = errors.New("backup: file schema is newer than this binary 
 // State is the changeable part of backups.json. The box id is not in it, so
 // no update can change it.
 //
-// shortcut: every section but Keys stays opaque JSON until the story that
-// owns it gives it a type; nothing has shipped, so that needs no bump.
+// shortcut: every section but Destinations and Keys stays opaque JSON until
+// the story that owns it gives it a type; nothing has shipped, so that needs
+// no bump.
 type State struct {
-	Destinations map[string]json.RawMessage `json:"destinations,omitempty"`
+	Destinations map[string]DestRecord      `json:"destinations,omitempty"`
 	Policies     map[string]json.RawMessage `json:"policies,omitempty"`
 	Status       map[string]json.RawMessage `json:"status,omitempty"`
 	Inflight     map[string]json.RawMessage `json:"inflight,omitempty"`

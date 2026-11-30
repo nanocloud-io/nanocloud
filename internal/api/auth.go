@@ -44,19 +44,22 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if kind != auth.KindSession && s.sessionOnly(r) {
-		http.Error(w, "managing tokens and the password needs a browser session, not an API token", http.StatusForbidden)
+		http.Error(w, "this needs a browser session, not an API token", http.StatusForbidden)
 		return false
 	}
 	return true
 }
 
-// sessionOnly reports whether a request manages the credentials themselves.
-// A token may not: one that leaked could otherwise mint its own replacements
-// or guess the password with no limiter in the way.
+// sessionOnly reports whether a request manages the credentials themselves,
+// or where backups go. A token may not: one that leaked could otherwise mint
+// its own replacements, guess the password with no limiter in the way, or
+// point backups somewhere its holder can read them.
 func (s *Server) sessionOnly(r *http.Request) bool {
 	_, pattern := s.mux.Handler(r)
 	switch pattern {
-	case "POST /auth/password", "POST /auth/tokens", "DELETE /auth/tokens/{id}":
+	case "POST /auth/password", "POST /auth/tokens", "DELETE /auth/tokens/{id}",
+		"POST /backups/destinations", "PATCH /backups/destinations/{name}",
+		"DELETE /backups/destinations/{name}", "POST /backups/destinations/test":
 		return true
 	}
 	return false

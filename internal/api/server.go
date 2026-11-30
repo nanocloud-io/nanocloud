@@ -70,7 +70,9 @@ type Server struct {
 	// updates may be nil; GET /system/update then reports the check disabled.
 	updates *update.Checker
 	// services may be nil; the /services endpoints then report 503.
-	services     *services.Manager
+	services *services.Manager
+	// backups may be nil; the /backups endpoints then report 503.
+	backups      Backups
 	settings     *settings.Store
 	fileSettings FileSettings
 }
@@ -104,6 +106,8 @@ type Deps struct {
 	HostNet VLANProvisioner
 	// Services backs /services. May be nil; those endpoints then report 503.
 	Services *services.Manager
+	// Backups backs /backups. May be nil; those endpoints then report 503.
+	Backups Backups
 	// Auth is the login. Only tests leave it nil, which turns the login off.
 	Auth *auth.Store
 	// Updates looks for newer releases for GET /system/update. May be nil.
@@ -132,6 +136,7 @@ func New(deps Deps) *Server {
 		templates:      deps.Templates,
 		hostNet:        deps.HostNet,
 		services:       deps.Services,
+		backups:        deps.Backups,
 		auth:           deps.Auth,
 		limiter:        auth.NewLimiter(),
 		passwordChecks: make(chan struct{}, maxPasswordChecks),
@@ -276,6 +281,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /vms/{id}/snapshots", s.handleSnapshotCreate)
 	s.mux.HandleFunc("DELETE /vms/{id}/snapshots/{snap}", s.handleSnapshotDelete)
 	s.mux.HandleFunc("POST /vms/{id}/snapshots/{snap}/restore", s.handleSnapshotRestore)
+	s.backupRoutes()
 	s.mux.Handle("/", s.spaHandler())
 }
 

@@ -139,3 +139,17 @@ func TestBackups_RunStopsWithItsContext(t *testing.T) {
 		t.Fatal("run did not return after its context ended")
 	}
 }
+
+// A nil *Catalog inside the api's interface reads as present, and the routes
+// would then run on nothing instead of answering "unavailable".
+func TestBackups_TheAPIGetsNothingWhenBackupsAreOff(t *testing.T) {
+	var off *backupSystem
+	if off.api() != nil {
+		t.Fatal("switched-off backups were handed to the api as present")
+	}
+	dir := t.TempDir()
+	on := newBackups(backupDeps{StateDir: dir, Services: testServices(t, dir), Probe: fixedDisk})
+	if on == nil || on.api() == nil {
+		t.Fatal("running backups were not handed to the api")
+	}
+}

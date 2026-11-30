@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nanocloud-io/nanocloud/internal/api"
 	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/events"
 	"github.com/nanocloud-io/nanocloud/internal/reconcile"
@@ -17,23 +18,21 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/version"
 )
 
-// thisDisk names the destination that is always there: a folder in the state
-// directory, inside the one path the systemd unit may write.
-const thisDisk = "this-disk"
-
 // backupSystem is what the daemon runs for backups. A nil one is backups
 // switched off, which every method accepts.
 type backupSystem struct {
 	runner *backup.Runner
 	sched  *backup.Scheduler
 	rec    backup.RecoverConfig
+	dests  *backup.Catalog
 }
 
 // backupDeps is what newBackups builds on.
 type backupDeps struct {
 	StateDir string
-	// Pools are the VM disk pools, which backups may not live in.
-	Pools    []string
+	// Pools returns the VM disk pools as they are now, which backups may not
+	// live in; nil reads as none.
+	Pools    func() []string
 	Services *services.Manager
 	Events   *events.Ring
 	// States is the reconcile loop's view of every VM; nil reads as none.
@@ -68,11 +67,19 @@ func newBackups(d backupDeps) *backupSystem {
 	if err != nil {
 		return off(err)
 	}
-	folder, err := backup.NewFolder(backup.FolderSpec{Root: root, Dev: dev, Pools: d.Pools, StateDir: stateDir, Probe: d.Probe})
+	var pools []string
+	if d.Pools != nil {
+		pools = d.Pools()
+	}
+	folder, err := backup.NewFolder(backup.FolderSpec{Root: root, Dev: dev, Pools: pools, StateDir: stateDir, Probe: d.Probe})
 	if err != nil {
 		return off(err)
 	}
-	dests := map[string]backup.Destination{thisDisk: folder}
+	dests, err := backup.NewCatalog(backup.CatalogConfig{Store: store, ThisDisk: folder, ThisDiskPath: root,
+		Pools: d.Pools, StateDir: stateDir, Probe: d.Probe})
+	if err != nil {
+		return off(err)
+	}
 	host, _ := os.Hostname() //nolint:errcheck // provenance only; an empty name is fine
 	staging := filepath.Join(root, ".staging")
 	emit := backupEvents(d.Events)
@@ -82,18 +89,22 @@ func newBackups(d backupDeps) *backupSystem {
 		return off(err)
 	}
 	sched, err := backup.NewScheduler(backup.SchedulerConfig{Runner: runner, States: d.States,
-		Dests: func(name string) (backup.Destination, error) {
-			if d, ok := dests[name]; ok {
-				return d, nil
-			}
-			return nil, errors.New("there is no destination of that name")
-		}})
+		Dests: dests.Get})
 	if err != nil {
 		return off(err)
 	}
 	// No hypervisor yet: nothing backs up a VM, so no libvirt job can be left running.
-	return &backupSystem{runner: runner, sched: sched,
-		rec: backup.RecoverConfig{Store: store, StagingDir: staging, Dests: dests, Events: emit, Now: time.Now}}
+	return &backupSystem{runner: runner, sched: sched, dests: dests,
+		rec: backup.RecoverConfig{Store: store, StagingDir: staging, Dests: dests.Usable(), Events: emit, Now: time.Now}}
+}
+
+// api is what the HTTP routes use. It is a nil interface, not an interface
+// holding a nil pointer, when backups are off, so the routes can tell.
+func (b *backupSystem) api() api.Backups {
+	if b == nil {
+		return nil
+	}
+	return b.dests
 }
 
 // recover cleans up after a daemon that stopped mid-job. It runs before the

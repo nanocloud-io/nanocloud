@@ -204,11 +204,14 @@ func cmdServe(args []string) error {
 
 	// Backups sit beside the other state. Anything that stops them being set
 	// up leaves bk nil, which only switches them off.
-	var pools []string
-	for _, p := range settingsStore.Get().StoragePools(cfg) {
-		pools = append(pools, p.Path)
+	poolPaths := func() []string {
+		var pools []string
+		for _, p := range settingsStore.Get().StoragePools(cfg) {
+			pools = append(pools, p.Path)
+		}
+		return pools
 	}
-	bk := newBackups(backupDeps{StateDir: stateDir, Pools: pools, Services: svcManager, Events: eventRing,
+	bk := newBackups(backupDeps{StateDir: stateDir, Pools: poolPaths, Services: svcManager, Events: eventRing,
 		States: func() map[string]backup.VMState { return vmStates(loop.States()) }})
 
 	authStore := auth.New(filepath.Join(stateDir, "auth.json"))
@@ -241,6 +244,7 @@ func cmdServe(args []string) error {
 		Templates:  tmplStore,
 		HostNet:    hostNetManager,
 		Services:   svcManager,
+		Backups:    bk.api(),
 		Auth:       authStore,
 		Updates:    update.NewChecker(version.Version),
 		Settings:   settingsStore,
