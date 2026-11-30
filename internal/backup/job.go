@@ -38,13 +38,19 @@ const (
 	StepSign   = "sign"
 	StepCommit = "commit"
 	StepVerify = "verify"
+	// StepPrune follows a good run when its policy keeps a limited history.
+	StepPrune = "prune"
 )
 
 // Request asks for one backup.
 type Request struct {
 	Kind    string // "service" or "vm"
 	Subject string
-	Trigger string // schedule, manual or TriggerBeforeRestore
+	Trigger string // TriggerSchedule, manual or TriggerBeforeRestore
+	// Keep is the policy's retention. The zero value prunes nothing.
+	Keep Rules
+	// Attempt is 1 for a first try; the runner raises it on a retry.
+	Attempt int
 	// Dest is where the backup goes; DestName is what recovery calls it.
 	Dest     Destination
 	DestName string
@@ -62,11 +68,16 @@ type Job struct {
 	Steps        []string `json:"steps"`
 	Step         string   `json:"step,omitempty"`
 	Bytes        int64    `json:"bytes"`
+	Attempt      int      `json:"attempt"`
 	BackupID     string   `json:"backup_id,omitempty"`
 	Error        string   `json:"error,omitempty"`
 	QueuedUnix   int64    `json:"queued_unix"`
 	StartedUnix  int64    `json:"started_unix,omitempty"`
 	FinishedUnix int64    `json:"finished_unix,omitempty"`
+	// RetryAtUnix is set on a failed job that will be tried again.
+	RetryAtUnix int64 `json:"retry_at_unix,omitempty"`
+	// Pruned is how many older backups the run removed.
+	Pruned int `json:"pruned,omitempty"`
 
 	// Verify is the restore drill's outcome, once there is one.
 	Verify VerifyResult `json:"verify,omitempty"`
@@ -123,22 +134,33 @@ type InflightRecord struct {
 	StartedUnix int64  `json:"started_unix"`
 }
 
-// StatusRecord is what backups.json keeps of a subject's last good backup.
+// StatusRecord is what backups.json keeps of a subject: its last good backup
+// and how the nights since have gone. Failures counts nights, not attempts,
+// and the last two fields are never omitted so that clearing them is written.
+// LastError is redacted.
 type StatusRecord struct {
-	LastOKUnix  int64  `json:"last_ok_unix"`
-	LastOKID    string `json:"last_ok_id"`
-	LastRunUnix int64  `json:"last_run_unix"`
+	LastOKUnix     int64  `json:"last_ok_unix"`
+	LastOKID       string `json:"last_ok_id"`
+	LastRunUnix    int64  `json:"last_run_unix"`
+	LastFailedUnix int64  `json:"last_failed_unix"`
+	LastError      string `json:"last_error"`
+	Failures       int    `json:"failures"`
 }
 
-// merge returns raw with rec's fields set and every other field kept, since
-// later stories add fields to the same record.
-func merge(raw json.RawMessage, rec StatusRecord) (json.RawMessage, error) {
+// merge applies fn to the record in raw and returns the result with every
+// other field kept, since later stories add fields to the same record.
+func merge(raw json.RawMessage, fn func(*StatusRecord)) (json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
+	var rec StatusRecord
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			return nil, fmt.Errorf("backup: parse status: %w", err)
 		}
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return nil, fmt.Errorf("backup: parse status: %w", err)
+		}
 	}
+	fn(&rec)
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return nil, err

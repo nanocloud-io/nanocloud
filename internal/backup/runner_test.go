@@ -119,6 +119,7 @@ type rig struct {
 	dump  *fakeDumper
 	rs    *fakeRestorer
 	clk   *clock
+	ev    *evlog
 	r     *Runner
 }
 
@@ -127,10 +128,10 @@ func newRig(t *testing.T, fn dumpFunc, mod ...func(*Config)) *rig {
 	g := &rig{t: t, store: openStore(t), mem: NewMemDestination(Placement{Level: 1}),
 		stage: filepath.Join(t.TempDir(), "backups", ".staging"),
 		dump:  &fakeDumper{fn: fn, entered: make(chan struct{}, 16)}, rs: newFakeRestorer(),
-		clk: &clock{t: time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)}}
+		clk: &clock{t: time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)}, ev: &evlog{}}
 	g.dest = &failDest{Destination: g.mem}
 	cfg := Config{Store: g.store, StagingDir: g.stage, Dumper: g.dump, Restorer: g.rs, Hostname: "closet",
-		Version: "v0.1.97", Now: g.clk.now}
+		Version: "v0.1.97", Now: g.clk.now, Events: g.ev.add, Location: time.UTC}
 	for _, m := range mod {
 		m(&cfg)
 	}
@@ -189,8 +190,8 @@ func (g *rig) nothingLeft(subject string) {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	if _, ok := st.Status["service/"+subject]; ok {
-		g.t.Errorf("a failed job recorded a last good backup: %s", st.Status["service/"+subject])
+	if rec := g.status(subject); rec.LastOKID != "" {
+		g.t.Errorf("a failed job recorded a last good backup: %+v", rec)
 	}
 	if len(st.Inflight) != 0 {
 		g.t.Errorf("in-flight record left behind: %v", st.Inflight)

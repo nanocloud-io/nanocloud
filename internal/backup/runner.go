@@ -50,6 +50,14 @@ type Config struct {
 	// Timeout replaces DumpTimeout, and DrillTimeout replaces its namesake, for tests.
 	Timeout      time.Duration
 	DrillTimeout time.Duration
+	// RetryDelays are the waits before each retry of a scheduled run; nil
+	// means 30 minutes, then 2 hours.
+	RetryDelays []time.Duration
+	// Events receives what the runner announces, called from the worker; nil
+	// drops them.
+	Events func(Event)
+	// Location is the box's clock, which decides what a "day" of retention is.
+	Location *time.Location
 }
 
 // Runner runs backup jobs one at a time. It never starts or stops a VM: the
@@ -66,6 +74,8 @@ type Runner struct {
 	cond *sync.Cond
 	jobs []*job // oldest first
 	seq  int
+	// retrying holds the subjects whose failed run is waiting for its retry.
+	retrying map[string]bool
 }
 
 // New returns a Runner; start it with Run.
@@ -79,7 +89,10 @@ func New(cfg Config) (*Runner, error) {
 	if cfg.Redactor == nil {
 		cfg.Redactor = NewRedactor()
 	}
-	r := &Runner{cfg: cfg, red: cfg.Redactor}
+	if cfg.Location == nil {
+		cfg.Location = time.Local
+	}
+	r := &Runner{cfg: cfg, red: cfg.Redactor, retrying: make(map[string]bool)}
 	r.cond = sync.NewCond(&r.mu)
 	return r, nil
 }
@@ -109,9 +122,13 @@ func (r *Runner) Submit(req Request) (string, error) {
 	j := &job{req: req, seq: r.seq}
 	j.ID = "j-" + hex.EncodeToString(b[:])
 	j.Kind, j.Subject, j.Trigger = req.Kind, req.Subject, req.Trigger
+	j.Attempt = max(1, req.Attempt)
 	j.State, j.Steps = JobQueued, []string{StepDump, StepUpload, StepSign, StepCommit}
 	if req.Kind == "service" {
 		j.Steps = append(j.Steps, StepVerify)
+		if req.Keep.Validate() == nil {
+			j.Steps = append(j.Steps, StepPrune)
+		}
 	}
 	j.QueuedUnix = r.cfg.Now().Unix()
 	r.jobs = append(r.jobs, j)
@@ -212,7 +229,9 @@ func (r *Runner) Run(ctx context.Context) {
 	for range workers {
 		wg.Go(func() {
 			for j := r.next(ctx); j != nil; j = r.next(ctx) {
-				r.execute(j)
+				if s, d := r.execute(j); d > 0 {
+					r.retryLater(ctx, &wg, s, j.req, d)
+				}
 			}
 		})
 	}
@@ -249,7 +268,9 @@ func (r *Runner) next(ctx context.Context) *job {
 	return nil
 }
 
-func (r *Runner) execute(j *job) {
+// execute runs j, records how it went and publishes the result. It returns the
+// finished job and, when the run should be tried again, how long to wait.
+func (r *Runner) execute(j *job) (Job, time.Duration) {
 	defer j.stop()
 	var err error
 	if j.Kind == "service" {
@@ -259,22 +280,42 @@ func (r *Runner) execute(j *job) {
 	}
 	ctxErr := j.ctx.Err()
 
+	// Only a run that ended well prunes, and it is not over until it has.
+	pruned := 0
+	if err == nil {
+		pruned = r.prune(j)
+	}
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	j.Step = ""
-	j.FinishedUnix = r.cfg.Now().Unix()
+	s := j.snapshot()
+	r.mu.Unlock()
+	s.Step, s.Pruned = "", pruned
+	s.FinishedUnix = r.cfg.Now().Unix()
 	switch {
 	case err == nil:
-		j.State = JobSucceeded
+		s.State = JobSucceeded
 	case errors.Is(ctxErr, context.DeadlineExceeded):
-		j.State, j.Error = JobFailed, fmt.Sprintf("timed out after %s", r.timeout())
+		s.State, s.Error = JobFailed, fmt.Sprintf("timed out after %s", r.timeout())
 	case errors.Is(ctxErr, context.Canceled):
-		j.State, j.Error = JobCancelled, "cancelled"
+		s.State, s.Error = JobCancelled, "cancelled"
 	default:
-		j.State, j.Error = JobFailed, cleanText(r.red, err.Error())
+		s.State, s.Error = JobFailed, cleanText(r.red, err.Error())
 	}
+	// Status and events are written before the job reads as finished, so
+	// whoever waits for it finds them.
+	retry := r.outcome(s)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j.Step, j.Pruned, j.FinishedUnix, j.State, j.Error = s.Step, s.Pruned, s.FinishedUnix, s.State, s.Error
+	if retry > 0 {
+		j.RetryAtUnix = r.cfg.Now().Add(retry).Unix()
+		r.retrying[j.Kind+"/"+j.Subject] = true
+	}
+	s.RetryAtUnix = j.RetryAtUnix
 	r.logf("backup: job %s %s/%s %s %s", j.ID, j.Kind, j.Subject, j.State, j.Error)
 	r.cond.Broadcast()
+	return s, retry
 }
 
 func (r *Runner) timeout() time.Duration {
@@ -332,17 +373,9 @@ func (r *Runner) recordOK(j *job, id string, started time.Time) error {
 	if last.After(now) {
 		last = now
 	}
-	rec := StatusRecord{LastOKUnix: now.Unix(), LastOKID: id, LastRunUnix: last.Unix()}
-	return r.cfg.Store.Update(func(st *State) error {
-		raw, err := merge(st.Status[j.Kind+"/"+j.Subject], rec)
-		if err != nil {
-			return err
-		}
-		if st.Status == nil {
-			st.Status = make(map[string]json.RawMessage)
-		}
-		st.Status[j.Kind+"/"+j.Subject] = raw
-		return nil
+	return r.updateStatus(j.Kind, j.Subject, func(rec *StatusRecord) {
+		rec.LastOKUnix, rec.LastOKID, rec.LastRunUnix = now.Unix(), id, last.Unix()
+		rec.Failures, rec.LastError = 0, ""
 	})
 }
 

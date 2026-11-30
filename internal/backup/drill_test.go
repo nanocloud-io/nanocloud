@@ -110,12 +110,7 @@ func (g *rig) complete(j Job) bool {
 
 func (g *rig) lastOK() bool {
 	g.t.Helper()
-	st, err := g.store.Load()
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	_, ok := st.Status["service/db"]
-	return ok
+	return g.status("db").LastOKID != ""
 }
 
 func TestDrill_RunsAfterEveryDatabaseBackup(t *testing.T) {
