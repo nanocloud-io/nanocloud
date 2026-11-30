@@ -25,6 +25,7 @@ type backupSystem struct {
 	sched  *backup.Scheduler
 	rec    backup.RecoverConfig
 	dests  *backup.Catalog
+	desk   *backup.Desk
 }
 
 // backupDeps is what newBackups builds on.
@@ -93,8 +94,12 @@ func newBackups(d backupDeps) *backupSystem {
 	if err != nil {
 		return off(err)
 	}
+	desk, err := backup.NewDesk(backup.DeskConfig{Catalog: dests, Runner: runner})
+	if err != nil {
+		return off(err)
+	}
 	// No hypervisor yet: nothing backs up a VM, so no libvirt job can be left running.
-	return &backupSystem{runner: runner, sched: sched, dests: dests,
+	return &backupSystem{runner: runner, sched: sched, dests: dests, desk: desk,
 		rec: backup.RecoverConfig{Store: store, StagingDir: staging, Dests: dests.Usable(), Events: emit, Now: time.Now}}
 }
 
@@ -104,7 +109,7 @@ func (b *backupSystem) api() api.Backups {
 	if b == nil {
 		return nil
 	}
-	return b.dests
+	return b.desk
 }
 
 // recover cleans up after a daemon that stopped mid-job. It runs before the

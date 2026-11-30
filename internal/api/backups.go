@@ -25,6 +25,13 @@ type Backups interface {
 	SetPolicy(kind, name string, p backup.Policy) (backup.PolicyView, error)
 	RemovePolicy(kind, name string) error
 	PausePolicy(kind, name string, paused bool) (backup.PolicyView, error)
+	Subjects(ctx context.Context, known []backup.SubjectRef) ([]backup.SubjectView, error)
+	Summaries(subjects []backup.SubjectRef) (map[string]backup.Summary, error)
+	BackupsOf(ctx context.Context, kind, name string) (backup.BackupList, error)
+	BackupNow(ctx context.Context, kind, name, dest string) (string, error)
+	Verify(ctx context.Context, kind, name, id string) (string, error)
+	Jobs() []backup.Job
+	Cancel(id string) error
 }
 
 // backupRoutes registers the destination routes. Every one that changes a
@@ -51,6 +58,19 @@ func (s *Server) backupRoutes() {
 	s.mux.HandleFunc("PUT /backups/vm/{name}/policy", bk(s.handlePolicySet("vm")))
 	s.mux.HandleFunc("DELETE /backups/vm/{name}/policy", bk(s.handlePolicyRemove("vm")))
 	s.mux.HandleFunc("POST /backups/vm/{name}/policy/pause", bk(s.handlePolicyPause("vm")))
+
+	// What can be undone is open to a token: a backup it starts only adds a
+	// copy, a check only reads one, and cancelling stops work in flight. None
+	// of these removes a backup that exists.
+	s.mux.HandleFunc("GET /backups", bk(s.handleBackupOverview))
+	s.mux.HandleFunc("GET /backups/jobs", bk(s.handleJobList))
+	s.mux.HandleFunc("DELETE /backups/jobs/{id}", bk(s.handleJobCancel))
+	s.mux.HandleFunc("GET /backups/service/{name}", bk(s.handleBackupsOf("service")))
+	s.mux.HandleFunc("GET /backups/vm/{name}", bk(s.handleBackupsOf("vm")))
+	s.mux.HandleFunc("POST /backups/service/{name}", bk(s.handleBackupNow("service")))
+	s.mux.HandleFunc("POST /backups/vm/{name}", bk(s.handleBackupNow("vm")))
+	s.mux.HandleFunc("POST /backups/service/{name}/{id}/verify", bk(s.handleVerify("service")))
+	s.mux.HandleFunc("POST /backups/vm/{name}/{id}/verify", bk(s.handleVerify("vm")))
 }
 
 // destinationBody is every field a destination request may carry. Unknown
@@ -92,6 +112,14 @@ func writeBackupError(w http.ResponseWriter, err error) {
 	var inUse *backup.InUseError
 	var refusedPolicy backup.PolicyRefused
 	switch {
+	case errors.Is(err, backup.ErrBusy):
+		http.Error(w, "A backup or test restore of that is already queued or running.", http.StatusConflict)
+	case errors.Is(err, backup.ErrBackupUnknown):
+		http.Error(w, "there is no backup with that id", http.StatusNotFound)
+	case errors.Is(err, backup.ErrNoJob):
+		http.Error(w, "there is no such job, or it already finished", http.StatusNotFound)
+	case errors.Is(err, context.DeadlineExceeded):
+		http.Error(w, "a backup destination did not answer in time", http.StatusGatewayTimeout)
 	case errors.As(err, &refusedPolicy):
 		http.Error(w, refusedPolicy.Reason, http.StatusUnprocessableEntity)
 	case errors.Is(err, backup.ErrPolicyUnknown):

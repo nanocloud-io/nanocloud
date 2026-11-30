@@ -602,3 +602,26 @@ func TestFolder_DeletingTheLastFileRemovesTheBackupFolder(t *testing.T) {
 		}
 	}
 }
+
+// Testing a destination writes under a subject no real one can be named, and
+// its delete leaves that subject's empty directory behind. It must be seen by
+// nothing that lists or sweeps: it is not a deleted service's backups.
+func TestRunTest_LeavesNothingThatListsOrSweeps(t *testing.T) {
+	ctx := context.Background()
+	f, _ := newTestFolder(t)
+	if res := RunTest(ctx, f, tBox, time.Now()); !res.OK {
+		t.Fatalf("test = %+v", res)
+	}
+	for _, kind := range []string{"", "service"} {
+		p, err := NewPrefix(tBox, kind, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if objs, lerr := f.List(ctx, p); lerr != nil || len(objs) != 0 {
+			t.Errorf("listing %q after a test = %v (%v)", kind, objs, lerr)
+		}
+	}
+	if n, err := f.Sweep(ctx, tBox); err != nil || n != 0 {
+		t.Errorf("sweeping after a test removed %d (%v)", n, err)
+	}
+}

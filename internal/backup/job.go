@@ -40,13 +40,28 @@ const (
 	StepVerify = "verify"
 	// StepPrune follows a good run when its policy keeps a limited history.
 	StepPrune = "prune"
+	// StepFetch brings a stored dump back into staging to be checked.
+	StepFetch = "fetch"
+)
+
+// What a job does. Kind and Subject say to what.
+const (
+	ActionBackup = "backup"
+	ActionVerify = "verify"
 )
 
 // Request asks for one backup.
 type Request struct {
 	Kind    string // "service" or "vm"
 	Subject string
-	Trigger string // TriggerSchedule, manual or TriggerBeforeRestore
+	Trigger string // TriggerSchedule, TriggerManual or TriggerBeforeRestore
+	// VerifyID, when set, makes this a test restore of that existing backup
+	// rather than a new backup; Keep is then unused.
+	VerifyID string
+	// IfIdle refuses the request with ErrBusy while a job for the subject is
+	// queued, running or waiting to retry, deciding it under the same lock
+	// that queues it so two requests cannot both pass.
+	IfIdle bool
 	// Keep is the policy's retention. The zero value prunes nothing.
 	Keep Rules
 	// Attempt is 1 for a first try; the runner raises it on a retry.
@@ -62,6 +77,7 @@ type Request struct {
 type Job struct {
 	ID           string   `json:"id"`
 	Kind         string   `json:"kind"`
+	Action       string   `json:"action"`
 	Subject      string   `json:"subject"`
 	Trigger      string   `json:"trigger"`
 	State        JobState `json:"state"`

@@ -115,6 +115,11 @@ func Recover(ctx context.Context, c RecoverConfig) error {
 		if held[w.rec.Destination] || swept[w.rec.Destination] != nil {
 			continue
 		}
+		// A test restore of an old backup is not a night that failed.
+		if w.rec.Phase == StepVerify {
+			cleared = append(cleared, w.id)
+			continue
+		}
 		now := c.Now()
 		err = setStatus(c.Store, w.rec.Kind, w.rec.Subject, func(r *StatusRecord) {
 			r.LastFailedUnix = now.Unix()

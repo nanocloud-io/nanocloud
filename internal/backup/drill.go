@@ -219,17 +219,25 @@ func (r *Runner) setVerify(j *job, res VerifyResult) {
 	r.mu.Unlock()
 }
 
-// putVerify stores the drill's record. The backup is complete without it, so
-// a failure is logged and the backup reads as not yet checked.
-func (r *Runner) putVerify(ctx context.Context, j *job, id string, v Verify) {
+// storeVerify writes the drill's record beside the manifest, replacing any
+// older one.
+func (r *Runner) storeVerify(ctx context.Context, j *job, id string, v Verify) error {
 	key, err := NewKey(r.cfg.Store.BoxID(), "service", j.Subject, id, verifyFile)
-	if err == nil {
-		var data []byte
-		if data, err = json.MarshalIndent(v, "", "  "); err == nil {
-			_, err = j.req.Dest.Put(ctx, key, bytes.NewReader(data))
-		}
-	}
 	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = j.req.Dest.Put(ctx, key, bytes.NewReader(data))
+	return err
+}
+
+// putVerify stores the drill's record of a new backup. The backup is complete
+// without it, so a failure is logged and the backup reads as not yet checked.
+func (r *Runner) putVerify(ctx context.Context, j *job, id string, v Verify) {
+	if err := r.storeVerify(ctx, j, id, v); err != nil {
 		r.logf("backup: job %s: could not store the test restore's result: %v", j.ID, err)
 	}
 }

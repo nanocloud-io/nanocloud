@@ -116,18 +116,30 @@ func (r *Runner) Submit(req Request) (string, error) {
 	}
 	var b [4]byte
 	_, _ = rand.Read(b[:]) // never fails since Go 1.24
+	if req.VerifyID != "" && !ValidID(req.VerifyID) {
+		return "", fmt.Errorf("backup: %q is not a backup id", req.VerifyID)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if req.IfIdle && r.busyLocked(req.Kind, req.Subject) {
+		return "", ErrBusy
+	}
 	r.seq++
 	j := &job{req: req, seq: r.seq}
 	j.ID = "j-" + hex.EncodeToString(b[:])
 	j.Kind, j.Subject, j.Trigger = req.Kind, req.Subject, req.Trigger
 	j.Attempt = max(1, req.Attempt)
-	j.State, j.Steps = JobQueued, []string{StepDump, StepUpload, StepSign, StepCommit}
-	if req.Kind == "service" {
-		j.Steps = append(j.Steps, StepVerify)
-		if req.Keep.Validate() == nil {
-			j.Steps = append(j.Steps, StepPrune)
+	j.Action, j.State = ActionBackup, JobQueued
+	switch {
+	case req.VerifyID != "":
+		j.Action, j.BackupID, j.Steps = ActionVerify, req.VerifyID, []string{StepFetch, StepVerify}
+	default:
+		j.Steps = []string{StepDump, StepUpload, StepSign, StepCommit}
+		if req.Kind == "service" {
+			j.Steps = append(j.Steps, StepVerify)
+			if req.Keep.Validate() == nil {
+				j.Steps = append(j.Steps, StepPrune)
+			}
 		}
 	}
 	j.QueuedUnix = r.cfg.Now().Unix()
@@ -273,16 +285,19 @@ func (r *Runner) next(ctx context.Context) *job {
 func (r *Runner) execute(j *job) (Job, time.Duration) {
 	defer j.stop()
 	var err error
-	if j.Kind == "service" {
-		err = r.runService(j)
-	} else {
+	switch {
+	case j.Kind != "service":
 		err = fmt.Errorf("backup: there is no way to back up a %s yet", j.Kind)
+	case j.Action == ActionVerify:
+		err = r.runVerify(j)
+	default:
+		err = r.runService(j)
 	}
 	ctxErr := j.ctx.Err()
 
-	// Only a run that ended well prunes, and it is not over until it has.
+	// Only a backup that ended well prunes, and it is not over until it has.
 	pruned := 0
-	if err == nil {
+	if err == nil && j.Action == ActionBackup {
 		pruned = r.prune(j)
 	}
 
@@ -303,7 +318,12 @@ func (r *Runner) execute(j *job) (Job, time.Duration) {
 	}
 	// Status and events are written before the job reads as finished, so
 	// whoever waits for it finds them.
-	retry := r.outcome(s)
+	var retry time.Duration
+	if j.Action == ActionVerify {
+		r.verifyOutcome(s)
+	} else {
+		retry = r.outcome(s)
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

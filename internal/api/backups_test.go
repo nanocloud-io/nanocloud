@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -19,12 +20,17 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/backup/backuptest"
 	"github.com/nanocloud-io/nanocloud/internal/config"
 	"github.com/nanocloud-io/nanocloud/internal/events"
+	"github.com/nanocloud-io/nanocloud/internal/hypervisor"
+	"github.com/nanocloud-io/nanocloud/internal/services"
 	"github.com/nanocloud-io/nanocloud/internal/template"
 )
 
 type backupFixture struct {
 	srv     http.Handler
 	store   *backup.Store
+	mem     *backup.MemDestination
+	runner  *backup.Runner
+	dumper  *fakeDumper
 	dir     string
 	pool    string
 	session string
@@ -51,29 +57,79 @@ func newBackupFixture(t *testing.T, probe func(string) backup.Evidence) backupFi
 // newBackupFixtureAt is newBackupFixture with the server's clock set.
 func newBackupFixtureAt(t *testing.T, probe func(string) backup.Evidence, now func() time.Time) backupFixture {
 	t.Helper()
+	return newBackupFixtureWith(t, probe, now, nil)
+}
+
+// newBackupFixtureWith also gives the server a hypervisor, when vmm is not nil.
+// The runner is running, over fakes that stand in for the guests, and the
+// services manager holds a Postgres called "db" and an S3 called "files".
+func newBackupFixtureWith(t *testing.T, probe func(string) backup.Evidence, now func() time.Time, vmm hypervisor.Backend) backupFixture {
+	t.Helper()
 	dir, pool := t.TempDir(), t.TempDir()
 	store, err := backup.Open(filepath.Join(dir, "backups.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	mem := backup.NewMemDestination(backup.Placement{Level: 1})
 	cat, err := backup.NewCatalog(backup.CatalogConfig{Store: store,
-		ThisDisk: backup.NewMemDestination(backup.Placement{Level: 1}), ThisDiskPath: "/var/lib/nano-cloud/backups",
+		ThisDisk: mem, ThisDiskPath: "/var/lib/nano-cloud/backups",
 		Pools: func() []string { return []string{pool} }, Probe: probe, Reserve: func(int64) int64 { return 0 }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	ring := events.New(64)
+	dumper := newFakeDumper()
+	runner, err := backup.New(backup.Config{Store: store, StagingDir: filepath.Join(dir, "staging"), Dumper: dumper,
+		Restorer: fakeRestorer{}, Location: time.UTC,
+		Events: func(e backup.Event) {
+			ring.Append(events.Event{Level: e.Level, Kind: e.Kind, VM: e.Subject, Message: e.Message, Detail: e.Detail})
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { runner.Run(ctx); close(done) }()
+	t.Cleanup(func() { dumper.release(); cancel(); <-done })
+	desk, err := backup.NewDesk(backup.DeskConfig{Catalog: cat, Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svcStore := services.NewStore(filepath.Join(dir, "services.json"))
+	for _, inst := range []services.Instance{
+		{Name: "db", Recipe: "postgres", State: services.StateReady},
+		{Name: "db2", Recipe: "mysql", State: services.StateReady},
+		{Name: "db3", Recipe: "postgres", State: services.StateInstalling},
+		{Name: "files", Recipe: "s3", State: services.StateReady},
+	} {
+		inst.Size, inst.VMs = "small", []string{inst.Name + "-1"}
+		if err = svcStore.Create(inst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr, err := services.New(svcStore, ring, filepath.Join(dir, "service_ed25519"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The services manager reads VMs through this API, so one is needed even
+	// when it cannot connect.
+	if vmm == nil {
+		vmm = disconnectedManager()
 	}
 	authStore := auth.New(filepath.Join(t.TempDir(), "auth.json"))
 	if err = authStore.SetPassword(testPassword); err != nil {
 		t.Fatal(err)
 	}
-	ring := events.New(16)
-	srv := api.New(api.Deps{WebFS: minimalWebFS(), Cfg: &config.Config{}, Auth: authStore, Backups: cat, Events: ring, Now: now,
-		Templates: template.New(filepath.Join(t.TempDir(), "templates.json"))})
+	srv := api.New(api.Deps{WebFS: minimalWebFS(), Cfg: &config.Config{}, Auth: authStore, Backups: desk, Events: ring, Now: now,
+		Services: mgr, VMManager: vmm, Templates: template.New(filepath.Join(t.TempDir(), "templates.json"))})
 	token, _, err := authStore.CreateToken("ci")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return backupFixture{srv: srv, store: store, dir: dir, pool: pool, session: login(t, srv), bearer: "Authorization: Bearer " + token, events: ring}
+	return backupFixture{srv: srv, store: store, mem: mem, runner: runner, dumper: dumper, dir: dir, pool: pool,
+		session: login(t, srv), bearer: "Authorization: Bearer " + token, events: ring}
 }
 
 func (f backupFixture) as(session bool, method, path, body string) *httptest.ResponseRecorder {
@@ -108,6 +164,31 @@ var destRoutes = []destRoute{
 	{http.MethodPut, "/backups/vm/x/policy", nightlyBody("this-disk"), true},
 	{http.MethodDelete, "/backups/vm/x/policy", "", true},
 	{http.MethodPost, "/backups/vm/x/policy/pause", "", true},
+	// A token may do what can be undone, and look at everything.
+	{http.MethodGet, "/backups", "", false},
+	{http.MethodGet, "/backups/jobs", "", false},
+	{http.MethodDelete, "/backups/jobs/j-00000000", "", false},
+	{http.MethodGet, "/backups/service/x", "", false},
+	{http.MethodGet, "/backups/vm/x", "", false},
+	{http.MethodPost, "/backups/service/x", "", false},
+	{http.MethodPost, "/backups/vm/x", "", false},
+	{http.MethodPost, "/backups/service/x/" + someID + "/verify", "", false},
+	{http.MethodPost, "/backups/vm/x/" + someID + "/verify", "", false},
+}
+
+const someID = "20261202T040000Z-ab12"
+
+var (
+	idSegment  = regexp.MustCompile(`/\d{8}T\d{6}Z-[0-9a-f]{4}/`)
+	jobSegment = regexp.MustCompile(`/j-[0-9a-f]{8}$`)
+)
+
+// pattern is the mux pattern a row's path is registered under.
+func (rt destRoute) pattern() string {
+	p := strings.Replace(rt.path, "/x", "/{name}", 1)
+	p = idSegment.ReplaceAllString(p, "/{id}/")
+	p = jobSegment.ReplaceAllString(p, "/{id}")
+	return rt.method + " " + p
 }
 
 func TestBackupRoutes_NeedLogin(t *testing.T) {
@@ -132,7 +213,7 @@ func TestBackupRoutes_SessionOnly(t *testing.T) {
 	}
 	listed := map[string]bool{}
 	for _, rt := range destRoutes {
-		listed[rt.method+" "+strings.Replace(rt.path, "/x", "/{name}", 1)] = true
+		listed[rt.pattern()] = true
 	}
 	for _, m := range regexp.MustCompile(`HandleFunc\("([A-Z]+ /backups[^"]*)"`).FindAllStringSubmatch(string(src), -1) {
 		if !listed[m[1]] {

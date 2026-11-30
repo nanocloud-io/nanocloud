@@ -51,6 +51,8 @@ const (
 	// TriggerSchedule marks a run the scheduler started; only those are
 	// retried, because anyone who asked for a backup is watching it fail.
 	TriggerSchedule = "schedule"
+	// TriggerManual marks a run someone asked for.
+	TriggerManual = "manual"
 	// AtRiskNights is how many failed nights in a row make a backup at risk.
 	AtRiskNights = 3
 	maxManifest  = 1 << 20
@@ -113,12 +115,20 @@ func StatusOf(st State, kind, subject string) (StatusRecord, error) {
 	return rec, nil
 }
 
+// ErrBusy means a job for the subject is already queued, running or waiting to
+// be retried.
+var ErrBusy = errors.New("backup: a job for that subject is already queued or running")
+
 // Busy reports whether a backup of the subject is queued, running, or waiting
 // to be retried. The scheduler asks before it enqueues one, since the status
 // only moves on once a night has ended.
 func (r *Runner) Busy(kind, subject string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.busyLocked(kind, subject)
+}
+
+func (r *Runner) busyLocked(kind, subject string) bool {
 	if r.retrying[kind+"/"+subject] {
 		return true
 	}
@@ -167,6 +177,17 @@ func (r *Runner) outcome(s Job) (retry time.Duration) {
 		}
 	}
 	return 0
+}
+
+// verifyOutcome announces a finished test restore. It is not a night's backup,
+// so it never touches the subject's status or schedules a retry.
+func (r *Runner) verifyOutcome(s Job) {
+	switch {
+	case s.Verify == VerifyFailed:
+		r.emit(LevelError, KindVerifyFailed, s.Subject, "backup failed its test restore", s.Error)
+	case s.State == JobSucceeded && s.Verify == VerifyVerified:
+		r.emit(LevelInfo, KindVerified, s.Subject, "backup verified by a test restore", "")
+	}
 }
 
 // recordFailure notes a failed attempt. A night counts once, when its last

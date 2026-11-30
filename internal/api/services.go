@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/services"
 )
 
@@ -50,7 +51,39 @@ func (s *Server) handleServiceList(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, list)
+	writeJSON(w, s.withBackupSummaries(list))
+}
+
+// serviceJSON is a service with what its backups look like, added here so the
+// services package never learns of backups. Services whose recipe has no
+// backup block carry none.
+type serviceJSON struct {
+	services.View
+	Backup *backup.Summary `json:"backup,omitempty"`
+}
+
+func (s *Server) withBackupSummaries(list []services.View) []serviceJSON {
+	out := make([]serviceJSON, len(list))
+	var refs []backup.SubjectRef
+	for i, v := range list {
+		out[i].View = v
+		if rec, ok := services.RecipeByID(v.Recipe); ok && rec.Backup != nil {
+			refs = append(refs, backup.SubjectRef{Kind: "service", Name: v.Name})
+		}
+	}
+	if s.backups == nil || len(refs) == 0 {
+		return out
+	}
+	sums, err := s.backups.Summaries(refs)
+	if err != nil {
+		return out // the list is worth more than the summary
+	}
+	for i, v := range list {
+		if sum, ok := sums["service/"+v.Name]; ok {
+			out[i].Backup = &sum
+		}
+	}
+	return out
 }
 
 // handleServiceCreate handles POST /services.
