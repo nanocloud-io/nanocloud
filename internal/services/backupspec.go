@@ -35,7 +35,8 @@ type BackupSpec struct {
 	// DropCopy removes {{.db}} and anything granted on it, and succeeds when
 	// it is already gone.
 	DropCopy string `yaml:"drop_copy"`
-	// Count prints "<tables> <rows>" for {{.db}}: tables exact, rows an estimate.
+	// Count prints "<tables> <rows>" for {{.db}}: tables exact, rows exact or
+	// an estimate, whichever the engine can give cheaply.
 	Count string `yaml:"count"`
 	// Free prints "<free bytes> <bytes a scratch restore needs>".
 	Free string `yaml:"free"`

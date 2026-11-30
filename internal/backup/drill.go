@@ -30,6 +30,11 @@ const (
 // leave room under both engines' 63-byte identifier limit.
 var scratchBase = regexp.MustCompile(`^[A-Za-z0-9_]{1,40}$`)
 
+// ErrRestoredWithWarnings is what RestoreCopy returns, wrapped, when the data
+// went in but something optional (an extension only a superuser may create)
+// did not. The drill still counts the copy; it is not a failed restore.
+var ErrRestoredWithWarnings = errors.New("restored with warnings")
+
 // Restorer is how the runner proves a dump restores. Like Dumper it is
 // satisfied by an adapter around the services manager.
 type Restorer interface {
@@ -179,6 +184,10 @@ func (r *Runner) drill(ctx context.Context, j *job, info DumpInfo, staged string
 	dctx, cancel := context.WithTimeout(ctx, r.drillTimeout())
 	defer cancel()
 	err = rs.RestoreCopy(dctx, j.Subject, scratch, f)
+	note := ""
+	if errors.Is(err, ErrRestoredWithWarnings) {
+		note, err = err.Error(), nil
+	}
 	var found Counts
 	if err == nil {
 		found, err = rs.Counts(dctx, j.Subject, scratch)
@@ -194,7 +203,7 @@ func (r *Runner) drill(ctx context.Context, j *job, info DumpInfo, staged string
 		return verdict(VerifyFailed, fmt.Sprintf("the copy holds %d tables and ~%d rows, the dump had %d and ~%d",
 			found.Tables, found.RowsEstimate, info.Counts.Tables, info.Counts.RowsEstimate), &found), nil
 	}
-	return verdict(VerifyVerified, "", &found), nil
+	return verdict(VerifyVerified, note, &found), nil
 }
 
 func (r *Runner) drillTimeout() time.Duration {

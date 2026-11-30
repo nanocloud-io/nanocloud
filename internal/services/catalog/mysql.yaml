@@ -83,9 +83,25 @@ backup:
   drop_copy: |
     out=$(sudo -n mysql -e 'REVOKE ALL PRIVILEGES ON `{{.db}}`.* FROM "{{.user}}"@"%"' 2>&1) || case $out in *"ERROR 1141"*) ;; *) echo "$out" >&2; exit 1;; esac
     sudo -n mysql -e 'DROP DATABASE IF EXISTS `{{.db}}`'
-  # The server caches table statistics for a day unless told not to.
+  # Counted, not estimated: TABLE_ROWS read about 6 for a 1000-row table, which
+  # fails the drill's row tolerance on a small database that restored fine. One
+  # query per table keeps the quoting out of any generated SQL; databases here
+  # are small enough for that.
   count: |
-    sudo -n mysql -N -B -e "SET SESSION information_schema_stats_expiry = 0; SELECT COUNT(*), COALESCE(SUM(TABLE_ROWS), 0) FROM information_schema.tables WHERE TABLE_SCHEMA = '{{.db}}' AND TABLE_TYPE = 'BASE TABLE'"
+    set -o pipefail
+    my() { sudo -n mysql -N -B "$@"; }
+    tables=$(my -e "SELECT TABLE_NAME FROM information_schema.tables WHERE TABLE_SCHEMA = '{{.db}}' AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME") || exit
+    n=0
+    rows=0
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      q=$(printf '%s' "$t" | sed 's/`/``/g')
+      c=$(my -e 'SELECT COUNT(*) FROM `{{.db}}`.`'"$q"'`') || exit
+      case $c in '' | *[!0-9]*) echo "a table count was not a number" >&2; exit 1 ;; esac
+      n=$((n + 1))
+      rows=$((rows + c))
+    done <<< "$tables"
+    echo "$n $rows"
   # With the binary log off for the restore, a scratch copy takes about 1.1 times the database.
   free: |
     set -o pipefail

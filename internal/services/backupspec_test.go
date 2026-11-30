@@ -356,3 +356,78 @@ func TestPostgresReplace_SwapOrderAndUndo(t *testing.T) {
 		t.Errorf("status %d, undo before any rename:\n%s", status, log)
 	}
 }
+
+// mysqlStub answers the two queries the count script makes: the table list,
+// and one COUNT(*) per table. Every call is logged.
+func mysqlStub(rowsOut string) map[string]string {
+	return map[string]string{"mysql": logArgs + `case "$*" in
+*information_schema.tables*) printf '%b\n' "$STUB_TABLES" ;;
+*"COUNT(*)"*) ` + rowsOut + ` ;;
+*) exit 9 ;;
+esac
+`}
+}
+
+// InnoDB's TABLE_ROWS read about 6 for a 1000-row table on the spike host, so
+// a count built on it would fail the drill's 10% rule on a small database
+// that restored perfectly. The count must be a real count.
+func TestMySQLCount_IsExactNotAnEstimate(t *testing.T) {
+	script := renderedBackup(t, "mysql", "count")
+	if strings.Contains(script, "TABLE_ROWS") {
+		t.Fatalf("mysql count reads the engine's estimate:\n%s", script)
+	}
+	out, errs, status := run(t, script, "", mysqlStub("echo 1000"), `STUB_TABLES=orders\nitems\nusers`)
+	if status != 0 || strings.TrimSpace(out) != "3 3000" {
+		t.Fatalf("status %d, out %q, want 3 tables and 3000 rows\n%s", status, out, errs)
+	}
+	for _, table := range []string{"orders", "items", "users"} {
+		if !strings.Contains(errs, "COUNT(*) FROM `app_nc_verify`.`"+table+"`") {
+			t.Errorf("table %s was never counted:\n%s", table, errs)
+		}
+	}
+
+	// A table name is data; a backtick in it must not end the identifier.
+	_, errs, status = run(t, script, "", mysqlStub("echo 5"), "STUB_TABLES=we`ird")
+	if status != 0 || !strings.Contains(errs, "`app_nc_verify`.`we``ird`") {
+		t.Errorf("status %d; the name was not quoted as one identifier:\n%s", status, errs)
+	}
+
+	// A database with no tables is zero and zero, not an error.
+	if out, _, status = run(t, script, "", mysqlStub("echo 7"), "STUB_TABLES="); status != 0 || strings.TrimSpace(out) != "0 0" {
+		t.Errorf("empty database: status %d, out %q", status, out)
+	}
+}
+
+func TestMySQLCount_FailsRatherThanGuess(t *testing.T) {
+	script := renderedBackup(t, "mysql", "count")
+	for name, rows := range map[string]string{
+		"query fails":     "echo 'ERROR 1146: no such table' >&2; exit 1",
+		"not a number":    "echo none",
+		"nothing printed": ":",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, errs, status := run(t, script, "", mysqlStub(rows), "STUB_TABLES=a")
+			if status == 0 {
+				t.Fatalf("status 0, out %q: a count that did not happen was reported\n%s", out, errs)
+			}
+		})
+	}
+}
+
+// DROP DATABASE leaves the grant behind and REVOKE on a grant that was never
+// there raises 1141, so a drop of a copy that is already gone must still end
+// well; any other revoke failure must not.
+func TestMySQLDropCopy_ToleratesAGrantThatIsGone(t *testing.T) {
+	script := renderedBackup(t, "mysql", "drop_copy")
+	stub := func(revoke string) map[string]string {
+		return map[string]string{"mysql": logArgs + "case \"$*\" in *REVOKE*) " + revoke + " ;; esac\n"}
+	}
+	_, errs, status := run(t, script, "", stub("echo \"ERROR 1141 (42000): There is no such grant defined for user 'app' on host '%'\" >&2; exit 1"))
+	if status != 0 || !strings.Contains(errs, "DROP DATABASE IF EXISTS `app_nc_verify`") {
+		t.Errorf("a missing grant: status %d\n%s", status, errs)
+	}
+	_, errs, status = run(t, script, "", stub("echo 'ERROR 1045 (28000): Access denied' >&2; exit 1"))
+	if status == 0 || strings.Contains(errs, "DROP DATABASE") {
+		t.Errorf("another revoke failure: status %d\n%s", status, errs)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -132,6 +133,29 @@ func TestDrill_RunsAfterEveryDatabaseBackup(t *testing.T) {
 	}
 	if !g.lastOK() {
 		t.Fatal("a verified backup was not recorded as good")
+	}
+}
+
+// A restore that reports warnings has put the data in, so the drill still
+// counts it: the verdict follows the counts, and the warning is kept as the
+// reason instead of being dropped or turned into a failure.
+func TestDrill_RestoredWithWarningsIsStillCounted(t *testing.T) {
+	warn := func(context.Context, string, io.Reader) error {
+		return fmt.Errorf("%w: pg_restore: error: permission denied to create extension \"file_fdw\"", ErrRestoredWithWarnings)
+	}
+	g := newRig(t, okDump)
+	g.rs.restore = warn
+	j := g.runDB()
+	v := g.verifyOf(j)
+	if j.State != JobSucceeded || v.Result != VerifyVerified || v.Counts == nil || !strings.Contains(v.Reason, "file_fdw") {
+		t.Fatalf("job %s, verify.json = %+v: want verified with the warning as its reason", j.State, v)
+	}
+
+	g = newRig(t, okDump)
+	g.rs.restore = warn
+	g.rs.counts.Tables = 2
+	if j = g.runDB(); j.Verify != VerifyFailed {
+		t.Fatalf("warnings hid a wrong count: verify %q", j.Verify)
 	}
 }
 
