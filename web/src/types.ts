@@ -815,3 +815,22 @@ export interface BackupTestResult {
   total_bytes: number;
   space_known: boolean;
 }
+
+// What the daemon says a schedule would do, from the scheduler's own
+// arithmetic: nothing is saved by asking.
+export interface BackupPreview {
+  sentence: string;
+  // The host's time zone, which "at 04:00" is in.
+  timezone: string;
+  utc_offset_seconds: number;
+  runs: { at: string; unix: number; note?: string }[];
+}
+
+// The whole schedule a subject is saved with.
+export interface BackupPolicyBody {
+  enabled: boolean;
+  when: BackupWhen;
+  destination: string;
+  keep: BackupKeep;
+  paused: boolean;
+}

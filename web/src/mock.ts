@@ -36,6 +36,10 @@ import type {
   BackupList,
   BackupOverview,
   BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
+  BackupKeep,
+  BackupWhen,
   BackupSubject,
   BackupTestResult,
 } from './types';
@@ -1560,8 +1564,12 @@ const MOCK_SUBJECT_BASE = {
   failures: 0,
 };
 
+// Schedules saved in the mock, by "kind/name", laid over the fixed subjects.
+const mockPolicies = new Map<string, BackupPolicy>();
+
 export function mockBackupOverview(): BackupOverview {
   const all = mockFullBackupOverview();
+  for (const s of all.subjects) s.policy = mockPolicies.get(`${s.kind}/${s.name}`) ?? s.policy;
   // ?backups=empty or ?backups=good shows the page before anything is set up,
   // and with everything fine on one disk; the default is every state at once.
   const variant = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('backups');
@@ -1573,7 +1581,7 @@ export function mockBackupOverview(): BackupOverview {
         ? { ...s, job: null, busy: false }
         : {
             ...s,
-            policy: null,
+            policy: mockPolicies.get(`${s.kind}/${s.name}`) ?? null,
             health: 'none' as const,
             last_ok_unix: 0,
             last_ok_id: '',
@@ -1841,4 +1849,52 @@ export function mockRemoveDestination(name: string): void {
   const users = list[at].used_by;
   if (users.length > 0) throw new Error(`Used by ${users.length} schedules: ${users.join(', ')}. Move them first.`);
   list.splice(at, 1);
+}
+
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+// mockSentence is the daemon's Describe, for the mock only.
+function mockSentence(when: BackupWhen, keep: BackupKeep): string {
+  const day =
+    when.every === 'week' && when.days?.[0]
+      ? `Every ${{ mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' }[when.days[0]] ?? ''}`
+      : 'Every night';
+  const kept = [`${keep.daily} daily`, `${keep.weekly} weekly`, `${keep.monthly} monthly`].filter(k => !k.startsWith('0 '));
+  return `${day} at ${when.at}${kept.length ? `, keep ${kept.join(', ')}` : ''}`;
+}
+
+function mockCheckSchedule(when: BackupWhen, keep: BackupKeep): void {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(when.at)) throw new Error('The time is hours and minutes, such as 04:00.');
+  if (when.every === 'week' && (when.days ?? []).length !== 1) throw new Error('A weekly schedule names one day.');
+  if ([keep.daily, keep.weekly, keep.monthly].some(n => !Number.isInteger(n) || n < 0)) throw new Error('Keep counts cannot be negative.');
+  if (keep.daily + keep.weekly + keep.monthly === 0) throw new Error('At least one of daily, weekly or monthly must be above zero.');
+}
+
+// mockPreviewPolicy stands in for the daemon's scheduler: the next five runs.
+export function mockPreviewPolicy(when: BackupWhen, keep: BackupKeep): BackupPreview {
+  mockCheckSchedule(when, keep);
+  const [h, m] = when.at.split(':').map(Number);
+  const now = new Date();
+  const runs: BackupPreview['runs'] = [];
+  for (let i = 0; runs.length < 5 && i < 60; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m);
+    if (d <= now) continue;
+    if (when.every === 'week' && WEEKDAYS[d.getDay()] !== when.days?.[0]) continue;
+    runs.push({ at: d.toISOString(), unix: Math.floor(d.getTime() / 1000) });
+  }
+  return {
+    sentence: mockSentence(when, keep),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    utc_offset_seconds: -now.getTimezoneOffset() * 60,
+    runs,
+  };
+}
+
+export function mockSetPolicy(kind: string, name: string, policy: BackupPolicyBody): BackupPolicy {
+  mockCheckSchedule(policy.when, policy.keep);
+  if (!mockDestinations().some(d => d.name === policy.destination && !d.problem))
+    throw new Error('There is no destination with that name.');
+  const saved: BackupPolicy = { subject: `${kind}/${name}`, ...policy, sentence: mockSentence(policy.when, policy.keep) };
+  mockPolicies.set(`${kind}/${name}`, saved);
+  return saved;
 }

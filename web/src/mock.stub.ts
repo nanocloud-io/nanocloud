@@ -29,7 +29,12 @@ import type {
   BackupDestination,
   BackupList,
   BackupOverview,
+  BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
   BackupTestResult,
+  BackupKeep,
+  BackupWhen,
 } from './types';
 
 export const MOCK_VMS: VM[] = [];
@@ -117,5 +122,11 @@ export function mockSaveDestination(_name: string, _path: string, _create: boole
   throw new Error('mock only');
 }
 export function mockRemoveDestination(_name: string): void {
+  throw new Error('mock only');
+}
+export function mockPreviewPolicy(_when: BackupWhen, _keep: BackupKeep): BackupPreview {
+  throw new Error('mock only');
+}
+export function mockSetPolicy(_kind: string, _name: string, _policy: BackupPolicyBody): BackupPolicy {
   throw new Error('mock only');
 }

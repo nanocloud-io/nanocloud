@@ -1,5 +1,6 @@
 import { needsYou, type NeedKind } from '../../backups';
 import type { BackupOverview } from '../../types';
+import { Button } from '../../ui/Button';
 import { Section } from './Section';
 
 const WORDS: Record<NeedKind, { text: string; color: string }> = {
@@ -11,7 +12,7 @@ const WORDS: Record<NeedKind, { text: string; color: string }> = {
 
 // NeedsYouList is only what needs the person. When nothing does it is not on
 // the page at all: an empty box saying all is well is not information.
-export function NeedsYouList({ overview }: { overview: BackupOverview }) {
+export function NeedsYouList({ overview, onSchedule }: { overview: BackupOverview; onSchedule: (name: string) => void }) {
   const items = needsYou(overview);
   if (items.length === 0) return null;
   return (
@@ -26,6 +27,13 @@ export function NeedsYouList({ overview }: { overview: BackupOverview }) {
               <span style={{ fontWeight: 600, overflowWrap: 'anywhere', minWidth: 0 }}>{n.name}</span>
               <span style={{ fontSize: 12, color: WORDS[n.kind].color }}>{WORDS[n.kind].text}</span>
             </div>
+            {n.kind === 'none' && (
+              <div style={{ marginTop: 4 }}>
+                <Button size="sm" onClick={() => onSchedule(n.name)} aria-label={`Set up a schedule for ${n.name}`}>
+                  Set up a schedule
+                </Button>
+              </div>
+            )}
             {n.reason && <div className="nd-card-text">{n.reason}</div>}
           </li>
         ))}

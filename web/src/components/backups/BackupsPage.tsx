@@ -8,6 +8,7 @@ import { useConfirm } from '../../ui/ConfirmDialog';
 import { EventsFeed } from '../EventsFeed';
 import { DestinationDialog } from './DestinationDialog';
 import { DestinationList, resultNote } from './DestinationList';
+import { PolicyDialog } from './PolicyDialog';
 import { NeedsYouList } from './NeedsYouList';
 import { SubjectTable } from './SubjectTable';
 import { Step } from '../../ui/Step';
@@ -41,6 +42,7 @@ type DestinationDialogState = { edit?: BackupDestination; initial?: 'this-disk' 
 
 export function BackupsPage({ overview, error, services, events, onChanged }: BackupsPageProps) {
   const [dialog, setDialog] = useState<DestinationDialogState>(null);
+  const [schedule, setSchedule] = useState<{ kind: 'service' | 'vm'; name: string }[] | null>(null);
   const [notes, setNotes] = useState<Record<string, { text: string; ok: boolean }>>({});
   const [testing, setTesting] = useState<string | null>(null);
   const [confirm, confirmDialog] = useConfirm();
@@ -116,11 +118,20 @@ export function BackupsPage({ overview, error, services, events, onChanged }: Ba
 
       {!overview && !error && <p className="nd-card-text">Loading backups…</p>}
 
-      {overview && empty && <FirstSteps overview={overview} services={services} onChoose={initial => setDialog({ initial })} />}
+      {overview && empty && (
+        <FirstSteps
+          overview={overview}
+          services={services}
+          onChoose={initial => setDialog({ initial })}
+          onSchedule={() =>
+            setSchedule(overview.subjects.filter(s => s.backupable && !s.deleted).map(s => ({ kind: s.kind, name: s.name })))
+          }
+        />
+      )}
       {overview && !empty && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--nd-space-4)' }}>
           {status && <StatusCard status={status} />}
-          <NeedsYouList overview={overview} />
+          <NeedsYouList overview={overview} onSchedule={name => setSchedule([{ kind: 'service', name }])} />
           <SubjectTable overview={overview} />
           <DestinationList
             destinations={overview.destinations}
@@ -139,6 +150,9 @@ export function BackupsPage({ overview, error, services, events, onChanged }: Ba
         </div>
       )}
       {confirmDialog}
+      {schedule && overview && (
+        <PolicyDialog subjects={schedule} destinations={overview.destinations} onClose={() => setSchedule(null)} onSaved={onChanged} />
+      )}
       {dialog && overview && (
         <DestinationDialog
           edit={dialog.edit}
@@ -202,10 +216,12 @@ function FirstSteps({
   overview,
   services,
   onChoose,
+  onSchedule,
 }: {
   overview: BackupOverview;
   services: Service[];
   onChoose: (c: 'this-disk' | 'folder') => void;
+  onSchedule: () => void;
 }) {
   const recipeOf = new Map(services.map(s => [s.name, s.recipe_name]));
   const databases = overview.subjects
@@ -233,6 +249,13 @@ function FirstSteps({
           {databases.length > 0
             ? `${joinWords(databases)} hold${databases.length === 1 ? 's' : ''} data that can't be rebuilt.`
             : 'Databases you launch from Services appear here. Nothing else can be backed up in this version.'}
+          {databases.length > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <Button size="sm" onClick={onSchedule}>
+                {databases.length === 1 ? 'Back up nightly' : `Back up all ${databases.length} nightly`}
+              </Button>
+            </div>
+          )}
         </Step>
         <Step n={3} done={false} title="Check the first one">
           After the first scheduled run, open the service and look at its Backups.

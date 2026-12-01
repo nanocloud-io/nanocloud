@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BackupsPage } from './BackupsPage';
 import { dest, overview, subject } from '../../test/backupFixtures';
-import { removeBackupDestination, testBackupDestination } from '../../api';
+import { previewBackupPolicy, removeBackupDestination, testBackupDestination } from '../../api';
 import type { NanoEvent, Service } from '../../types';
 
 vi.mock('../../api', () => ({
@@ -11,9 +11,14 @@ vi.mock('../../api', () => ({
   addBackupDestination: vi.fn(),
   editBackupDestination: vi.fn(),
   removeBackupDestination: vi.fn(),
+  previewBackupPolicy: vi.fn().mockResolvedValue({ sentence: 'Every night at 04:00', timezone: 'UTC', utc_offset_seconds: 0, runs: [] }),
+  setBackupPolicy: vi.fn(),
 }));
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(previewBackupPolicy).mockResolvedValue({ sentence: 'Every night at 04:00', timezone: 'UTC', utc_offset_seconds: 0, runs: [] });
+});
 
 function svc(name: string, recipe_name: string): Service {
   return { name, recipe: recipe_name.toLowerCase(), recipe_name } as Service;
@@ -268,5 +273,20 @@ describe('BackupsPage', () => {
     render(<BackupsPage overview={o} error={null} services={[]} events={[]} onChanged={() => {}} />);
     await userEvent.setup().click(screen.getByRole('button', { name: 'Use this disk' }));
     expect(screen.getByRole('radio', { name: /This disk/ })).toBeChecked();
+  });
+
+  it('an unscheduled thing in "Needs you" can be given a schedule from there', async () => {
+    const o = overview([subject('bare', { health: 'none', last_ok_unix: 0, last_good: null }), subject('fine')]);
+    // nothing is set up for "bare", but "fine" has been backed up, so this is not the empty state
+    render(<BackupsPage overview={o} error={null} services={[]} events={[]} onChanged={() => {}} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Set up a schedule for bare' }));
+    expect(screen.getByRole('dialog', { name: 'Back up bare' })).toBeInTheDocument();
+  });
+
+  it('the empty state backs up every database at once', async () => {
+    const bare = (n: string) => subject(n, { health: 'none', last_ok_unix: 0, last_good: null });
+    render(<BackupsPage overview={overview([bare('db'), bare('shop-db')])} error={null} services={[]} events={[]} onChanged={() => {}} />);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Back up all 2 nightly' }));
+    expect(screen.getByRole('dialog', { name: 'Back up 2 things' })).toBeInTheDocument();
   });
 });

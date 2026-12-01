@@ -36,7 +36,12 @@ import type {
   BackupDestination,
   BackupList,
   BackupOverview,
+  BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
   BackupTestResult,
+  BackupKeep,
+  BackupWhen,
 } from './types';
 
 import {
@@ -81,6 +86,8 @@ import {
   mockTestDestination,
   mockSaveDestination,
   mockRemoveDestination,
+  mockPreviewPolicy,
+  mockSetPolicy,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -746,6 +753,25 @@ export async function removeBackupDestination(name: string): Promise<void> {
     return mockRemoveDestination(name);
   }
   await apiFetch<void>(`/backups/destinations/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+// previewBackupPolicy asks the daemon what a schedule would do: its sentence and
+// the next runs on the host's clock. The browser never works dates out itself.
+export async function previewBackupPolicy(when: BackupWhen, keep: BackupKeep): Promise<BackupPreview> {
+  if (IS_MOCK) {
+    await delay(150);
+    return mockPreviewPolicy(when, keep);
+  }
+  return apiFetch<BackupPreview>('/backups/policy-preview', jsonInit('POST', { when, keep }));
+}
+
+// setBackupPolicy saves the whole schedule of one subject, replacing any it had.
+export async function setBackupPolicy(kind: 'service' | 'vm', name: string, policy: BackupPolicyBody): Promise<BackupPolicy> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSetPolicy(kind, name, policy);
+  }
+  return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy`, jsonInit('PUT', policy));
 }
 
 export async function listServices(): Promise<Service[]> {
