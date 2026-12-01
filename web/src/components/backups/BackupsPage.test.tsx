@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { BackupsPage } from './BackupsPage';
 import { dest, overview, subject } from '../../test/backupFixtures';
-import type { Service } from '../../types';
+import type { NanoEvent, Service } from '../../types';
 
 function svc(name: string, recipe_name: string): Service {
   return { name, recipe: recipe_name.toLowerCase(), recipe_name } as Service;
@@ -10,7 +11,7 @@ function svc(name: string, recipe_name: string): Service {
 
 describe('BackupsPage', () => {
   it('opens with the facts about how safe everything is', () => {
-    render(<BackupsPage overview={overview([subject('db'), subject('shop')])} error={null} services={[]} />);
+    render(<BackupsPage overview={overview([subject('db'), subject('shop')])} error={null} services={[]} events={[]} />);
     expect(screen.getByRole('heading', { level: 1, name: 'Backups' })).toBeInTheDocument();
     const status = screen.getByRole('region', { name: 'Status' });
     expect(within(status).getByText('Backed up').nextSibling).toHaveTextContent('2 of 2');
@@ -26,7 +27,7 @@ describe('BackupsPage', () => {
       subject('c', { health: 'stale' }),
       subject('d', { health: 'none', last_ok_unix: 0, last_good: null }),
     ]);
-    render(<BackupsPage overview={o} error={null} services={[]} />);
+    render(<BackupsPage overview={o} error={null} services={[]} events={[]} />);
     const status = screen.getByRole('region', { name: 'Status' });
     expect(within(status).getByText('Failing').nextSibling).toHaveStyle({ color: 'var(--nd-danger)' });
     expect(within(status).getByText('Out of date').nextSibling).toHaveTextContent('1');
@@ -38,7 +39,7 @@ describe('BackupsPage', () => {
       subject('db', { health: 'none', last_ok_unix: 0, last_good: null }),
       subject('shop-db', { health: 'none', last_ok_unix: 0, last_good: null, recipe: 'mysql' }),
     ]);
-    render(<BackupsPage overview={o} error={null} services={[svc('db', 'PostgreSQL'), svc('shop-db', 'MySQL')]} />);
+    render(<BackupsPage overview={o} error={null} services={[svc('db', 'PostgreSQL'), svc('shop-db', 'MySQL')]} events={[]} />);
     expect(screen.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeInTheDocument();
     expect(screen.getByText(/db \(PostgreSQL\) and shop-db \(MySQL\) hold data that can't be rebuilt/)).toBeInTheDocument();
     expect(screen.getByText('Choose where they go')).toBeInTheDocument();
@@ -47,31 +48,119 @@ describe('BackupsPage', () => {
 
   it('a service the list does not know is named without guessing its kind', () => {
     const o = overview([subject('db', { health: 'none', last_ok_unix: 0, last_good: null })]);
-    render(<BackupsPage overview={o} error={null} services={[]} />);
+    render(<BackupsPage overview={o} error={null} services={[]} events={[]} />);
     expect(screen.getByText(/^db holds data that can't be rebuilt/)).toBeInTheDocument();
   });
 
   it('nothing set up and no database service: still says what backups can cover', () => {
-    render(<BackupsPage overview={overview([])} error={null} services={[]} />);
+    render(<BackupsPage overview={overview([])} error={null} services={[]} events={[]} />);
     expect(screen.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeInTheDocument();
     expect(screen.getByText(/Databases you launch from Services appear here/)).toBeInTheDocument();
   });
 
   it('never calls anything Off-site as a level, even for a destination that claims it', () => {
     const o = overview([subject('db', { last_good: { ...subject('db').last_good!, destination: 'far' } })], [dest('far', 4)]);
-    const { container } = render(<BackupsPage overview={o} error={null} services={[]} />);
+    const { container } = render(<BackupsPage overview={o} error={null} services={[]} events={[]} />);
     expect(container.textContent!.replace('Nothing is off-site yet.', '')).not.toMatch(/off-site/i);
   });
 
   it('a failed read says so and keeps the heading', () => {
-    render(<BackupsPage overview={null} error="HTTP 500" services={[]} />);
+    render(<BackupsPage overview={null} error="HTTP 500" services={[]} events={[]} />);
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load backups: HTTP 500");
     expect(screen.getByRole('heading', { level: 1, name: 'Backups' })).toBeInTheDocument();
   });
 
   it('while it loads, says so instead of claiming nothing is backed up', () => {
-    render(<BackupsPage overview={null} error={null} services={[]} />);
+    render(<BackupsPage overview={null} error={null} services={[]} events={[]} />);
     expect(screen.getByText('Loading backups…')).toBeInTheDocument();
     expect(screen.queryByText(/Nothing is backed up/)).toBeNull();
+  });
+
+  describe('below the status', () => {
+    const policy = {
+      subject: 'service/x',
+      enabled: true,
+      when: { every: 'day' as const, at: '04:00' },
+      destination: 'this-disk',
+      keep: { daily: 7, weekly: 4, monthly: 3 },
+      paused: false,
+      sentence: '',
+    };
+    const mixed = overview(
+      [
+        subject('fine', { policy }),
+        subject('bad', {
+          health: 'at_risk',
+          failures: 3,
+          last_error: "Not mounted: /mnt/nas is there but the disk behind it isn't.",
+          policy,
+        }),
+        subject('bare', { health: 'none', last_ok_unix: 0, last_good: null }),
+        subject('gone', { deleted: true, backupable: false, policy: null }),
+      ],
+      [dest('this-disk', 1), dest('nas', 3, { problem: 'Not mounted', used_by: ['bad'] })],
+    );
+    const show = (o = mixed, events: NanoEvent[] = []) => render(<BackupsPage overview={o} error={null} services={[]} events={events} />);
+
+    it('"Needs you" lists what is wrong, with the daemon\'s own reason, and is absent when nothing is', () => {
+      const { unmount } = show();
+      const needs = screen.getByRole('region', { name: 'Needs you' });
+      expect(within(needs).getByText('bad')).toBeInTheDocument();
+      expect(within(needs).getByText(/Not mounted: \/mnt\/nas is there/)).toBeInTheDocument();
+      expect(within(needs).getByText('bare')).toBeInTheDocument();
+      expect(within(needs).queryByText('fine')).toBeNull();
+      unmount();
+      show(overview([subject('fine', { policy })]));
+      expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
+    });
+
+    it('"Everything" shows each thing with its state in words, when it runs, and where it goes', () => {
+      show();
+      const row = screen.getByText('fine').closest('[role="row"]') as HTMLElement;
+      expect(within(row).getByText(/Backed up/)).toBeInTheDocument();
+      expect(within(row).getByText('Nightly at 04:00')).toBeInTheDocument();
+      expect(within(row).getByText('this-disk · Same disk only')).toBeInTheDocument();
+      expect(within(screen.getByRole('region', { name: 'Everything' })).queryByText('gone')).toBeNull();
+    });
+
+    it('the filter narrows the rows, and Deleted shows only what no longer exists', async () => {
+      show();
+      const everything = screen.getByRole('region', { name: 'Everything' });
+      await userEvent.setup().click(within(everything).getByRole('radio', { name: /Deleted/ }));
+      expect(within(everything).getByText('gone')).toBeInTheDocument();
+      expect(within(everything).queryByText('fine')).toBeNull();
+      await userEvent.setup().click(within(everything).getByRole('radio', { name: /Failing/ }));
+      expect(within(everything).getByText('bad')).toBeInTheDocument();
+      expect(within(everything).queryByText('fine')).toBeNull();
+    });
+
+    it('destinations are shown with the protection word, the room, and why one cannot be used', () => {
+      show();
+      const dests = screen.getByRole('region', { name: 'Destinations' });
+      expect(within(dests).getByText('Same disk only')).toBeInTheDocument();
+      expect(within(dests).getByText('Another device')).toBeInTheDocument();
+      expect(within(dests).getByText('Not mounted')).toBeInTheDocument();
+      expect(within(dests).getByText('Used by bad')).toBeInTheDocument();
+    });
+
+    it('a destination the daemon calls Off-site is not shown as one', () => {
+      show(overview([subject('db')], [dest('far', 4)]));
+      expect(within(screen.getByRole('region', { name: 'Destinations' })).queryByText(/off-site/i)).toBeNull();
+    });
+
+    it('activity is only the backup events', () => {
+      const ev = (seq: number, kind: string, message: string): NanoEvent => ({
+        seq,
+        at: new Date().toISOString(),
+        level: 'info',
+        kind,
+        message,
+      });
+      // The feed shows its newest line, so the one that must not appear is the newer.
+      show(mixed, [ev(1, 'backup.succeeded', 'backup finished'), ev(2, 'vm.restarted', 'restarted')]);
+      const act = screen.getByRole('region', { name: 'Activity' });
+      expect(within(act).getByText(/backup finished/)).toBeInTheDocument();
+      expect(within(act).queryByText(/restarted/)).toBeNull();
+    });
   });
 });

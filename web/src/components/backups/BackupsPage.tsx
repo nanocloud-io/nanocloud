@@ -1,7 +1,11 @@
 import type { ReactNode } from 'react';
-import type { BackupOverview, Service } from '../../types';
+import type { BackupOverview, NanoEvent, Service } from '../../types';
 import { backupStatus, type BackupStatus } from '../../backups';
 import { Card } from '../../ui/Card';
+import { EventsFeed } from '../EventsFeed';
+import { DestinationList } from './DestinationList';
+import { NeedsYouList } from './NeedsYouList';
+import { SubjectTable } from './SubjectTable';
 import { Step } from '../../ui/Step';
 
 interface BackupsPageProps {
@@ -10,6 +14,8 @@ interface BackupsPageProps {
   error: string | null;
   // The services, for the name of each recipe ("PostgreSQL") in the empty state.
   services: Service[];
+  // The daemon's event feed; only the backup events are shown.
+  events: NanoEvent[];
 }
 
 // nothingSetUp is a box where no schedule exists and no backup has ever been
@@ -25,9 +31,10 @@ function joinWords(items: string[]): string {
 // BackupsPage opens with the facts about how safe everything is. Below them it
 // lists only what needs the person (added in S33); when nothing is set up it
 // is a short way to begin instead.
-export function BackupsPage({ overview, error, services }: BackupsPageProps) {
+export function BackupsPage({ overview, error, services, events }: BackupsPageProps) {
   const status = overview ? backupStatus(overview) : null;
   const empty = overview !== null && nothingSetUp(overview);
+  const backupEvents = events.filter(e => e.kind.startsWith('backup.'));
 
   return (
     <div style={{ padding: '28px clamp(16px, 3vw, 40px) 60px', maxWidth: 1320, width: '100%' }}>
@@ -56,7 +63,19 @@ export function BackupsPage({ overview, error, services }: BackupsPageProps) {
       {!overview && !error && <p className="nd-card-text">Loading backups…</p>}
 
       {overview && empty && <FirstSteps overview={overview} services={services} />}
-      {overview && !empty && status && <StatusCard status={status} />}
+      {overview && !empty && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--nd-space-4)' }}>
+          {status && <StatusCard status={status} />}
+          <NeedsYouList overview={overview} />
+          <SubjectTable overview={overview} />
+          <DestinationList destinations={overview.destinations} />
+          {backupEvents.length > 0 && (
+            <section aria-label="Activity" style={{ maxWidth: 960 }}>
+              <EventsFeed events={backupEvents} />
+            </section>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -76,7 +95,7 @@ function Fact({ label, children, tone }: { label: string; children: ReactNode; t
 // of trouble appears only when there is some.
 function StatusCard({ status: s }: { status: BackupStatus }) {
   return (
-    <Card aria-labelledby="backups-status" style={{ maxWidth: 720 }}>
+    <Card aria-labelledby="backups-status" style={{ maxWidth: 960 }}>
       <h2 id="backups-status" className="nd-card-title">
         Status
       </h2>

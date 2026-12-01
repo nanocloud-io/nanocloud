@@ -246,3 +246,46 @@ export function needsYou(o: BackupOverview): NeedsYouItem[] {
     ...o.destinations.filter(d => d.problem).map(d => ({ kind: 'unreachable' as const, name: d.name, reason: d.problem })),
   ];
 }
+
+// scheduleWords is when a subject is backed up, in the page's words.
+export function scheduleWords(
+  policy: { enabled: boolean; when: { every: string; at: string; days?: string[] } } | null | undefined,
+): string {
+  if (!policy) return 'None';
+  const { every, at, days } = policy.when;
+  if (every === 'week') return `Weekly${days?.length ? ` on ${days.map(capital).join(', ')}` : ''} at ${at}`;
+  return `Nightly at ${at}`;
+}
+
+// whereWords is where a subject's backups are and how far that protects.
+export function whereWords(s: BackupSubject, destinations: BackupDestination[]): string {
+  const name = s.last_good?.destination ?? s.policy?.destination;
+  if (!name) return '—';
+  const d = destinations.find(x => x.name === name);
+  return d ? `${name} · ${protectionWord(d.level)}` : name;
+}
+
+// spaceWords is a destination's room. A full one says how full, in bytes, so
+// "0 free" is never read as a missing figure.
+export function spaceWords(d: BackupDestination): string {
+  if (!d.space_known) return 'Free space unknown';
+  if (d.free_bytes === 0) return `Full: 0 bytes free of ${formatBytes(d.total_bytes, 0)}`;
+  return `${formatBytes(d.free_bytes, 0)} free of ${formatBytes(d.total_bytes, 0)}`;
+}
+
+export type SubjectFilter = 'all' | 'failing' | 'none' | 'deleted';
+
+// filterSubjects is the rows the table shows. Things that no longer exist are
+// only under Deleted, where their backups are still listed.
+export function filterSubjects(o: BackupOverview, f: SubjectFilter): BackupSubject[] {
+  switch (f) {
+    case 'deleted':
+      return o.subjects.filter(s => s.deleted);
+    case 'failing':
+      return o.subjects.filter(s => !s.deleted && (s.health === 'failing' || s.health === 'at_risk'));
+    case 'none':
+      return o.subjects.filter(s => !s.deleted && s.health === 'none');
+    default:
+      return o.subjects.filter(s => !s.deleted);
+  }
+}

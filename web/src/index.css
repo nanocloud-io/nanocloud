@@ -711,6 +711,48 @@ textarea.nd-input {
   color: var(--nd-danger);
 }
 
+/* The Backups page's table: four columns on a desk, two lines on a phone. */
+.nd-bk-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: var(--nd-space-3);
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--nd-line);
+}
+.nd-bk-head {
+  border-top: none;
+  padding-top: 0;
+  font-size: var(--nd-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nd-muted);
+}
+.nd-bk-meta {
+  font-size: 13px;
+  color: var(--nd-text-2);
+  overflow-wrap: anywhere;
+}
+.nd-bk-filter-narrow {
+  display: none;
+}
+@media (max-width: 720px) {
+  .nd-bk-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .nd-bk-head {
+    display: none;
+  }
+  .nd-bk-filter-wide {
+    display: none;
+  }
+  .nd-bk-filter-narrow {
+    display: block;
+  }
+}
+
 /* Settings: a section list beside the open section; on a phone the list
    becomes a scrolling row above it. */
 .nd-settings {

@@ -611,7 +611,7 @@ export default function App() {
 
           {view === 'backups' && (
             <ErrorBoundary label="Backups">
-              <BackupsPage overview={backups} error={backupsError} services={services} />
+              <BackupsPage overview={backups} error={backupsError} services={services} events={events} />
             </ErrorBoundary>
           )}
 

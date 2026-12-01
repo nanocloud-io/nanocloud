@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { backupStatus, describeBackup, needsYou, protectionWord, type BackupChipInput } from './backups';
+import {
+  backupStatus,
+  describeBackup,
+  filterSubjects,
+  scheduleWords,
+  spaceWords,
+  whereWords,
+  needsYou,
+  protectionWord,
+  type BackupChipInput,
+} from './backups';
 import { dest, overview, subject } from './test/backupFixtures';
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -236,5 +246,81 @@ describe('needsYou', () => {
 
   it('is empty when everything is fine', () => {
     expect(needsYou(overview([subject('db')]))).toEqual([]);
+  });
+});
+
+describe('scheduleWords', () => {
+  it.each([
+    [{ every: 'day' as const, at: '04:00' }, 'Nightly at 04:00'],
+    [{ every: 'week' as const, at: '03:30', days: ['sun'] }, 'Weekly on Sun at 03:30'],
+    [{ every: 'week' as const, at: '03:30' }, 'Weekly at 03:30'],
+  ])('%o is %s', (when, words) => expect(scheduleWords({ enabled: true, when })).toBe(words));
+
+  it('no schedule is a dash, not a guess', () => {
+    expect(scheduleWords(null)).toBe('None');
+  });
+});
+
+describe('whereWords', () => {
+  it('names the destination and says how far it protects, in words', () => {
+    const o = overview([subject('db')], [dest('this-disk', 1), dest('nas', 3)]);
+    expect(whereWords(o.subjects[0], o.destinations)).toBe('this-disk · Same disk only');
+    const onNas = subject('db', { last_good: { ...subject('db').last_good!, destination: 'nas' } });
+    expect(whereWords(onNas, o.destinations)).toBe('nas · Another device');
+  });
+
+  it('falls back to where the schedule sends it, then to a dash', () => {
+    const o = overview([], [dest('nas', 3)]);
+    const planned = subject('db', {
+      last_good: null,
+      policy: {
+        subject: 'service/db',
+        enabled: true,
+        when: { every: 'day', at: '04:00' },
+        destination: 'nas',
+        keep: { daily: 1, weekly: 0, monthly: 0 },
+        paused: false,
+        sentence: '',
+      },
+    });
+    expect(whereWords(planned, o.destinations)).toBe('nas · Another device');
+    expect(whereWords(subject('x', { last_good: null }), o.destinations)).toBe('—');
+  });
+
+  it('a destination the daemon sent as Off-site is not called that', () => {
+    const o = overview([], [dest('far', 4)]);
+    expect(whereWords(subject('db', { last_good: { ...subject('db').last_good!, destination: 'far' } }), o.destinations)).not.toMatch(
+      /off-site/i,
+    );
+  });
+});
+
+describe('spaceWords', () => {
+  it.each([
+    [dest('a', 1, { free_bytes: 179 * 1024 ** 3, total_bytes: 220 * 1024 ** 3 }), '179 GB free of 220 GB'],
+    [dest('a', 1, { free_bytes: 0, total_bytes: 500 * 1024 ** 3 }), 'Full: 0 bytes free of 500 GB'],
+    [dest('a', 3, { space_known: false, free_bytes: 0, total_bytes: 0 }), 'Free space unknown'],
+  ])('%#', (d, words) => expect(spaceWords(d)).toBe(words));
+});
+
+describe('filterSubjects', () => {
+  const o = overview([
+    subject('fine'),
+    subject('bad', { health: 'failing', failures: 1 }),
+    subject('worse', { health: 'at_risk', failures: 3 }),
+    subject('bare', { health: 'none', last_ok_unix: 0, last_good: null }),
+    subject('gone', { deleted: true, backupable: false }),
+    subject('vm', { kind: 'vm', backupable: false, health: 'none', last_ok_unix: 0, last_good: null }),
+  ]);
+  const names = (f: Parameters<typeof filterSubjects>[1]) => filterSubjects(o, f).map(s => s.name);
+
+  it('"all" is what exists; deleted things are only under Deleted', () => {
+    expect(names('all')).toEqual(['fine', 'bad', 'worse', 'bare', 'vm']);
+    expect(names('deleted')).toEqual(['gone']);
+  });
+
+  it('failing includes the ones at risk; none is what has no backup', () => {
+    expect(names('failing')).toEqual(['bad', 'worse']);
+    expect(names('none')).toEqual(['bare', 'vm']);
   });
 });

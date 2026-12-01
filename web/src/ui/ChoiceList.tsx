@@ -24,6 +24,8 @@ interface ChoiceListProps<V extends string> {
   variant?: 'cards' | 'segmented';
   legend?: ReactNode;
   labelledBy?: string;
+  // ariaLabel names the segmented row when there is no element to point at.
+  ariaLabel?: string;
   // columns 1 stacks the cards; the default fits as many as the width allows.
   columns?: 1;
   disabled?: boolean;
@@ -38,6 +40,7 @@ export function ChoiceList<V extends string>({
   variant = 'cards',
   legend,
   labelledBy,
+  ariaLabel,
   columns,
   disabled = false,
 }: ChoiceListProps<V>) {
@@ -45,7 +48,7 @@ export function ChoiceList<V extends string>({
 
   if (variant === 'segmented') {
     return (
-      <div role="radiogroup" aria-labelledby={labelledBy} className="nd-segmented">
+      <div role="radiogroup" aria-labelledby={labelledBy} aria-label={ariaLabel} className="nd-segmented">
         {choices.map(c => (
           <label key={c.value}>
             <input

@@ -324,6 +324,32 @@ export const MOCK_EVENTS: NanoEvent[] = [
     vm: 'web-01',
     message: 'rebuilt from its spec and started (attempt 1/6)',
   },
+  {
+    seq: 8,
+    at: new Date(Date.now() - 4 * 3600_000).toISOString(),
+    level: 'info',
+    kind: 'backup.succeeded',
+    vm: 'pg-dev',
+    message: 'backed up',
+    detail: '2.1 MB, test restore passed',
+  },
+  {
+    seq: 9,
+    at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    level: 'error',
+    kind: 'backup.failed',
+    vm: 'cache-db',
+    message: 'backup failed',
+    detail: "Not mounted: /mnt/nas is there but the disk behind it isn't.",
+  },
+  {
+    seq: 10,
+    at: new Date(Date.now() - 2 * 3600_000 + 60_000).toISOString(),
+    level: 'warn',
+    kind: 'backup.at_risk',
+    vm: 'cache-db',
+    message: 'has failed 3 nights in a row',
+  },
 ];
 
 // A light sine wobble around a base value — enough for the mock chart to look
