@@ -720,6 +720,9 @@ textarea.nd-input {
   padding: 10px 0;
   border-top: 1px solid var(--nd-line);
 }
+.nd-bk-row-actions {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.3fr) 104px;
+}
 .nd-bk-head {
   border-top: none;
   padding-top: 0;
@@ -738,7 +741,8 @@ textarea.nd-input {
   display: none;
 }
 @media (max-width: 720px) {
-  .nd-bk-row {
+  .nd-bk-row,
+  .nd-bk-row-actions {
     grid-template-columns: 1fr;
     gap: 2px;
   }

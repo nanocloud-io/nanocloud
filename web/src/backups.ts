@@ -342,3 +342,19 @@ export function checkWords(b: { trusted: boolean; verify?: { result: BackupVerif
 export function stepSentence(step: string): string {
   return capital(STEP_WORDS[step] ?? step);
 }
+
+// idUnix is when a backup was started, read from its id (20261202T040000Z-ab12),
+// for one the list does not carry a time for.
+export function idUnix(id: string): number {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(id);
+  return m ? Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000) : 0;
+}
+
+const UNDO_FOR = 24 * 3600;
+
+// undoOffered is whether the banner after a restore is still there: for a day,
+// or until the next good scheduled backup, whichever comes first. After that
+// the database has moved on and putting the old one back would lose more.
+export function undoOffered(undo: { at_unix: number } | null | undefined, lastOkUnix: number, nowUnix: number): boolean {
+  return !!undo && nowUnix - undo.at_unix < UNDO_FOR && lastOkUnix <= undo.at_unix;
+}

@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ServiceBackups } from './ServiceBackups';
-import { backUpNow, cancelBackupJob, fetchBackupsOf, pauseBackupPolicy } from '../../api';
+import {
+  backUpNow,
+  cancelBackupJob,
+  dropRestoredCopy,
+  fetchBackupsOf,
+  pauseBackupPolicy,
+  restoreBackup,
+  undoRestoreBackup,
+} from '../../api';
 import { dest, item, overview, subject } from '../../test/backupFixtures';
 import type { BackupItem, BackupList, BackupPolicy, BackupSubject } from '../../types';
 
@@ -11,6 +19,9 @@ vi.mock('../../api', () => ({
   backUpNow: vi.fn(),
   pauseBackupPolicy: vi.fn(),
   cancelBackupJob: vi.fn(),
+  restoreBackup: vi.fn(),
+  undoRestoreBackup: vi.fn(),
+  dropRestoredCopy: vi.fn(),
   previewBackupPolicy: vi.fn().mockResolvedValue({ sentence: 'Every night at 04:00', timezone: 'UTC', utc_offset_seconds: 0, runs: [] }),
   setBackupPolicy: vi.fn(),
 }));
@@ -203,5 +214,105 @@ describe('ServiceBackups', () => {
     open(subject('db', { policy }), list(three, { unreachable: ['nas'], truncated: true }));
     expect(await screen.findByText(/Could not read nas/)).toBeInTheDocument();
     expect(screen.getByText(/Only the newest are listed/)).toBeInTheDocument();
+  });
+
+  describe('restoring', () => {
+    const now = Math.floor(Date.now() / 1000);
+
+    it('every backup has a Restore menu with Replace and Open as a copy; one this box cannot vouch for has none', async () => {
+      const bad = { id: '20261129T040000Z-dddd', destination: 'this-disk', trusted: false, good: false, problem: 'not signed' };
+      const { user } = open(subject('db', { policy }), list([three[0], bad]));
+      const menus = await screen.findAllByRole('button', { name: /^Restore the backup from/ });
+      expect(menus).toHaveLength(1);
+      await user.click(menus[0]);
+      expect(screen.getByRole('menuitem', { name: 'Replace the database…' })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: 'Open as a copy…' })).toBeInTheDocument();
+    });
+
+    it('Replace is not offered for a backup whose check failed', async () => {
+      const failed = item('20261201T040000Z-eeee', { verify: { format: 1, result: 'failed', verified_unix: 1, duration_ms: 1 } });
+      const { user } = open(subject('db', { policy }), list([failed]));
+      await user.click(await screen.findByRole('button', { name: /^Restore the backup from/ }));
+      expect(screen.getByRole('menuitem', { name: 'Replace the database…' })).toBeDisabled();
+      expect(screen.getByRole('menuitem', { name: 'Open as a copy…' })).toBeEnabled();
+    });
+
+    it('Replace asks for the name, restores, and tells the page', async () => {
+      vi.mocked(restoreBackup).mockResolvedValue({ job: 'j-1' });
+      const { user, onChanged } = open(subject('db', { policy }), list(three));
+      await user.click((await screen.findAllByRole('button', { name: /^Restore the backup from/ }))[0]);
+      await user.click(screen.getByRole('menuitem', { name: 'Replace the database…' }));
+      await user.type(screen.getByRole('textbox'), 'db');
+      await user.click(screen.getByRole('button', { name: 'Replace database' }));
+      await waitFor(() => expect(restoreBackup).toHaveBeenCalledWith('db', '20261202T040000Z-aaaa', 'replace'));
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    it('while a restore runs the steps are shown, not the backup chip', async () => {
+      const job = {
+        id: 'j-r',
+        kind: 'service',
+        action: 'restore' as const,
+        subject: 'db',
+        trigger: 'manual',
+        state: 'running' as const,
+        steps: ['fetch', 'before', 'restore'],
+        step: 'restore',
+        mode: 'replace' as const,
+        bytes: 0,
+        attempt: 1,
+        queued_unix: 1,
+      };
+      open(subject('db', { policy, busy: true, job }), list(three));
+      const steps = await screen.findByRole('status', { name: 'Restore in progress' });
+      expect(within(steps).getByText(/Backed up the database as it is now/)).toBeInTheDocument();
+      expect(screen.queryByRole('status', { name: 'Backup in progress' })).toBeNull();
+    });
+
+    it('a restore leaves a banner to undo it, for a day', async () => {
+      vi.mocked(undoRestoreBackup).mockResolvedValue({ job: 'j-u' });
+      const undo = { backup_id: '20261202T094200Z-be0f', destination: 'this-disk', restored_id: three[0].id, at_unix: now - 3600 };
+      const { user, onChanged } = open(subject('db', { policy, last_ok_unix: now - 7200 }), list(three, { undo }));
+      const banner = await screen.findByRole('status', { name: 'Restore done' });
+      expect(within(banner).getByText(/Restored from .* at .*\. Not right\?/)).toBeInTheDocument();
+      await user.click(within(banner).getByRole('button', { name: 'Undo restore' }));
+      await user.click(within(screen.getByRole('dialog', { name: 'Undo the restore?' })).getByRole('button', { name: 'Undo restore' }));
+      await waitFor(() => expect(undoRestoreBackup).toHaveBeenCalledWith('db'));
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    it('the banner is gone after a day, and once a good backup has been taken since', async () => {
+      const old = { backup_id: 'x', destination: 'this-disk', restored_id: three[0].id, at_unix: now - 25 * 3600 };
+      open(subject('db', { policy, last_ok_unix: now - 30 * 3600 }), list(three, { undo: old }));
+      await screen.findByRole('heading', { name: 'Backups (3)' });
+      expect(screen.queryByRole('status', { name: 'Restore done' })).toBeNull();
+      cleanup();
+      const fresh = { backup_id: 'x', destination: 'this-disk', restored_id: three[0].id, at_unix: now - 3600 };
+      open(subject('db', { policy, last_ok_unix: now - 60 }), list(three, { undo: fresh }));
+      await screen.findByRole('heading', { name: 'Backups (3)' });
+      expect(screen.queryByRole('status', { name: 'Restore done' })).toBeNull();
+    });
+
+    it('an opened copy shows the command to bring a table across, with no password in it, and can be deleted', async () => {
+      const copy = 'app_restored_1202_ab12cd34ef56';
+      vi.mocked(restoreBackup).mockResolvedValue({
+        job: 'j-c',
+        copy,
+        connect: `psql -h <host> -p <port> -U app ${copy}`,
+        copy_back: `pg_dump -h <host> -p <port> -U app -t <table> ${copy} | psql -h <host> -p <port> -U app app`,
+      });
+      vi.mocked(dropRestoredCopy).mockResolvedValue();
+      const { user } = open(subject('db', { policy }), list(three));
+      await user.click((await screen.findAllByRole('button', { name: /^Restore the backup from/ }))[0]);
+      await user.click(screen.getByRole('menuitem', { name: 'Open as a copy…' }));
+      await user.click(screen.getByRole('button', { name: 'Open as a copy' }));
+      const card = await screen.findByRole('region', { name: `A copy is open: ${copy}` });
+      const cmd = within(card).getByText(/pg_dump -h <host>/);
+      expect(cmd.textContent).not.toMatch(/password|PGPASSWORD|:\/\/[^@]*:[^@]*@/i);
+      await user.click(within(card).getByRole('button', { name: 'Delete the copy' }));
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete the copy' }));
+      await waitFor(() => expect(dropRestoredCopy).toHaveBeenCalledWith('db', copy));
+      await waitFor(() => expect(screen.queryByRole('region', { name: `A copy is open: ${copy}` })).toBeNull());
+    });
   });
 });

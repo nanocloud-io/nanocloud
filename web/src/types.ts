@@ -834,3 +834,12 @@ export interface BackupPolicyBody {
   keep: BackupKeep;
   paused: boolean;
 }
+
+// The daemon's answer to a restore. A copy adds its name, and what to run to
+// bring one table across; neither carries a password.
+export interface BackupRestoreStarted {
+  job: string;
+  copy?: string;
+  connect?: string;
+  copy_back?: string;
+}

@@ -39,6 +39,7 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupRestoreStarted,
   BackupTestResult,
   BackupKeep,
   BackupWhen,
@@ -91,6 +92,9 @@ import {
   mockBackUpNow,
   mockPausePolicy,
   mockCancelJob,
+  mockRestore,
+  mockUndoRestore,
+  mockDropCopy,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -802,6 +806,37 @@ export async function cancelBackupJob(id: string): Promise<void> {
     return mockCancelJob(id);
   }
   await apiFetch<void>(`/backups/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// restoreBackup puts a backup back: "replace" makes the live database exactly
+// the backup (after backing up what is there), "copy" opens it beside it.
+export async function restoreBackup(name: string, id: string, mode: 'replace' | 'copy'): Promise<BackupRestoreStarted> {
+  if (IS_MOCK) {
+    await delay();
+    return mockRestore(name, id, mode);
+  }
+  return apiFetch<BackupRestoreStarted>(
+    `/backups/service/${encodeURIComponent(name)}/${encodeURIComponent(id)}/restore`,
+    jsonInit('POST', { mode }),
+  );
+}
+
+// undoRestoreBackup puts back the database as it was before the last restore.
+export async function undoRestoreBackup(name: string): Promise<{ job: string }> {
+  if (IS_MOCK) {
+    await delay();
+    return mockUndoRestore(name);
+  }
+  return apiFetch<{ job: string }>(`/backups/service/${encodeURIComponent(name)}/undo-restore`, { method: 'POST' });
+}
+
+// dropRestoredCopy removes a database a restore opened. It cannot be pointed at the live one.
+export async function dropRestoredCopy(name: string, db: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockDropCopy(name, db);
+  }
+  await apiFetch<void>(`/backups/service/${encodeURIComponent(name)}/copies/${encodeURIComponent(db)}`, { method: 'DELETE' });
 }
 
 export async function listServices(): Promise<Service[]> {

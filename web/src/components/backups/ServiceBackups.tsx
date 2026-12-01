@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { backUpNow, cancelBackupJob, fetchBackupsOf, pauseBackupPolicy } from '../../api';
-import { chipInputOf, describeBackup, formatAbsolute, roughCount, stepSentence, whereWords } from '../../backups';
+import { backUpNow, cancelBackupJob, dropRestoredCopy, fetchBackupsOf, pauseBackupPolicy, undoRestoreBackup } from '../../api';
+import { chipInputOf, describeBackup, formatAbsolute, idUnix, roughCount, stepSentence, undoOffered, whereWords } from '../../backups';
 import { formatBytes } from '../../design';
-import type { BackupList as BackupListData, BackupOverview, BackupSubject } from '../../types';
+import type { BackupItem, BackupList as BackupListData, BackupOverview, BackupRestoreStarted, BackupSubject } from '../../types';
 import { Button } from '../../ui/Button';
+import { useConfirm } from '../../ui/ConfirmDialog';
+import { CopyField } from '../../ui/CopyField';
 import { FactList } from '../settings/common';
 import { BackupChip } from './BackupChip';
 import { BackupList } from './BackupList';
 import { PolicyDialog } from './PolicyDialog';
+import { RestoreDialog } from './RestoreDialog';
+import { RestoreProgress } from './RestoreProgress';
 import { Section } from './Section';
 
 interface ServiceBackupsProps {
@@ -26,6 +30,11 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [scheduling, setScheduling] = useState(false);
+  const [restoring, setRestoring] = useState<{ backup: BackupItem; mode: 'replace' | 'copy' } | null>(null);
+  // Copies a restore opened, with what to run to bring a table across. The
+  // daemon does not list them, so only the ones opened in this visit are here.
+  const [copies, setCopies] = useState<{ db: string; copyBack?: string; connect?: string }[]>([]);
+  const [confirm, confirmDialog] = useConfirm();
   const name = subject.name;
 
   const reload = useCallback(() => {
@@ -55,6 +64,35 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
   }
 
   const job = subject.job && (subject.job.state === 'queued' || subject.job.state === 'running') ? subject.job : null;
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const undo = !job && data && undoOffered(data.undo, subject.last_ok_unix, nowUnix) ? data.undo : null;
+
+  function started(r: BackupRestoreStarted, mode: 'replace' | 'copy') {
+    if (mode === 'copy' && r.copy) setCopies(c => [...c, { db: r.copy!, copyBack: r.copy_back, connect: r.connect }]);
+    onChanged();
+    reload();
+  }
+
+  async function undoIt() {
+    const ok = await confirm({
+      title: 'Undo the restore?',
+      body: 'The database is put back as it was before the restore. This is a restore too, so what is there now is backed up first.',
+      confirmLabel: 'Undo restore',
+      tone: 'primary',
+    });
+    if (ok) await act(() => undoRestoreBackup(name));
+  }
+
+  async function dropCopy(db: string) {
+    const ok = await confirm({
+      title: `Delete the copy ${db}?`,
+      body: 'Only the copy is deleted. The live database is not touched.',
+      confirmLabel: 'Delete the copy',
+    });
+    if (!ok) return;
+    await act(() => dropRestoredCopy(name, db));
+    setCopies(c => c.filter(x => x.db !== db));
+  }
   const view = describeBackup(chipInputOf(subject, overview.destinations));
   const last = subject.last_good;
   const policy = subject.policy;
@@ -73,7 +111,8 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--nd-space-4)' }}>
-      {job && (
+      {job && job.action === 'restore' && <RestoreProgress job={job} />}
+      {job && job.action !== 'restore' && (
         <div
           role="status"
           aria-label="Backup in progress"
@@ -97,6 +136,55 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
           </span>
         </div>
       )}
+
+      {undo && (
+        <div
+          role="status"
+          aria-label="Restore done"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            border: '1px solid var(--nd-line)',
+            borderRadius: 12,
+            background: 'var(--nd-surface)',
+          }}
+        >
+          <span>
+            Restored from {formatAbsolute(data!.backups.find(b => b.id === undo.restored_id)?.started_unix ?? idUnix(undo.restored_id))} at{' '}
+            {formatAbsolute(undo.at_unix)}. Not right?
+          </span>
+          <span style={{ marginLeft: 'auto' }}>
+            <Button size="sm" onClick={() => void undoIt()} disabled={busy}>
+              Undo restore
+            </Button>
+          </span>
+        </div>
+      )}
+
+      {!job &&
+        copies.map(c => (
+          <Section key={c.db} title={`A copy is open: ${c.db}`}>
+            <div style={{ display: 'grid', gap: 'var(--nd-space-3)' }}>
+              <p className="nd-card-text" style={{ margin: 0 }}>
+                The backup is restored into {c.db}, beside the live database. Nothing was replaced.
+              </p>
+              {c.connect && <CopyField label="Connect to the copy" value={c.connect} />}
+              {c.copyBack && <CopyField label="Bring a table across" value={c.copyBack} />}
+              <p className="nd-card-text" style={{ margin: 0 }}>
+                The tools ask for the password, which is on the Access tab. It is not in the command, so it does not land in your shell
+                history.
+              </p>
+              <div>
+                <Button size="sm" onClick={() => void dropCopy(c.db)} disabled={busy}>
+                  Delete the copy
+                </Button>
+              </div>
+            </div>
+          </Section>
+        ))}
 
       <Section title="Last backup">
         <FactList
@@ -142,7 +230,11 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
             </p>
           )}
           {data.truncated && <p className="nd-card-text">Only the newest are listed.</p>}
-          {data.backups.length === 0 ? <p className="nd-card-text">No backups of {name} yet.</p> : <BackupList backups={data.backups} />}
+          {data.backups.length === 0 ? (
+            <p className="nd-card-text">No backups of {name} yet.</p>
+          ) : (
+            <BackupList backups={data.backups} onRestore={(backup, mode) => setRestoring({ backup, mode })} />
+          )}
         </Section>
       )}
 
@@ -162,6 +254,19 @@ export function ServiceBackups({ subject, overview, onChanged }: ServiceBackupsP
             )}
           </div>
         </details>
+      )}
+
+      {confirmDialog}
+      {restoring && (
+        <RestoreDialog
+          service={name}
+          backup={restoring.backup}
+          mode={restoring.mode}
+          how={data?.replace ?? ''}
+          onSwitch={mode => setRestoring({ backup: restoring.backup, mode })}
+          onClose={() => setRestoring(null)}
+          onStarted={started}
+        />
       )}
 
       {scheduling && (

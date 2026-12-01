@@ -3,6 +3,8 @@ import {
   backupStatus,
   describeBackup,
   filterSubjects,
+  idUnix,
+  undoOffered,
   scheduleWords,
   spaceWords,
   whereWords,
@@ -322,5 +324,32 @@ describe('filterSubjects', () => {
   it('failing includes the ones at risk; none is what has no backup', () => {
     expect(names('failing')).toEqual(['bad', 'worse']);
     expect(names('none')).toEqual(['bare', 'vm']);
+  });
+});
+
+describe('idUnix', () => {
+  it('reads the time a backup was started from its id', () => {
+    expect(idUnix('20261202T040200Z-ab12')).toBe(Date.UTC(2026, 11, 2, 4, 2, 0) / 1000);
+  });
+  it('is zero for what is not an id', () => {
+    expect(idUnix('nonsense')).toBe(0);
+  });
+});
+
+describe('undoOffered', () => {
+  const at = 1_800_000_000;
+  const undo = { at_unix: at };
+  it('is there for a day after a restore', () => {
+    expect(undoOffered(undo, at - 5000, at + 3600)).toBe(true);
+    expect(undoOffered(undo, at - 5000, at + 24 * 3600 - 1)).toBe(true);
+  });
+  it('is gone after a day', () => {
+    expect(undoOffered(undo, at - 5000, at + 24 * 3600)).toBe(false);
+  });
+  it('is gone once a good backup has been taken since', () => {
+    expect(undoOffered(undo, at + 1, at + 3600)).toBe(false);
+  });
+  it('is not there when there was no restore', () => {
+    expect(undoOffered(null, 0, at)).toBe(false);
   });
 });

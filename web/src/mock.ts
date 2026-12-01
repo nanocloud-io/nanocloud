@@ -38,6 +38,8 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupRestoreStarted,
+  BackupUndo,
   BackupKeep,
   BackupWhen,
   BackupSubject,
@@ -1570,11 +1572,68 @@ const MOCK_SUBJECT_BASE = {
 const mockPolicies = new Map<string, BackupPolicy>();
 const mockRunning = new Set<string>();
 
+// A restore in the mock moves a step every 1.5 s and then settles: a replace
+// leaves something to undo, a copy leaves a database to drop, an undo clears.
+interface MockRestoreJob {
+  mode: 'replace' | 'copy' | 'undo';
+  id: string;
+  copy?: string;
+  started: number;
+}
+const MOCK_STEP_MS = 1500;
+const mockRestoreJobs = new Map<string, MockRestoreJob>();
+const mockUndos = new Map<string, BackupUndo>();
+const mockCopies = new Set<string>();
+const restoreSteps = (j: MockRestoreJob) => (j.mode === 'copy' ? ['fetch', 'restore'] : ['fetch', 'before', 'restore']);
+
+function settleRestores(): void {
+  const now = Date.now();
+  for (const [key, j] of mockRestoreJobs) {
+    if (now - j.started < restoreSteps(j).length * MOCK_STEP_MS) continue;
+    mockRestoreJobs.delete(key);
+    if (j.mode === 'replace') {
+      mockUndos.set(key, {
+        backup_id: '20261202T094200Z-be0f',
+        destination: 'this-disk',
+        restored_id: j.id,
+        at_unix: Math.floor(now / 1000),
+      });
+    } else if (j.mode === 'copy' && j.copy) {
+      mockCopies.add(`${key}/${j.copy}`);
+    } else if (j.mode === 'undo') {
+      mockUndos.delete(key);
+    }
+  }
+}
+
 export function mockBackupOverview(): BackupOverview {
+  settleRestores();
   const all = mockFullBackupOverview();
   for (const s of all.subjects) {
     const key = `${s.kind}/${s.name}`;
     s.policy = mockPolicies.get(key) ?? s.policy;
+    const restoring = mockRestoreJobs.get(key);
+    if (restoring) {
+      const steps = restoreSteps(restoring);
+      const at = Math.min(steps.length - 1, Math.floor((Date.now() - restoring.started) / MOCK_STEP_MS));
+      s.busy = true;
+      s.job = {
+        id: 'j-mock-r',
+        kind: s.kind,
+        action: 'restore',
+        subject: s.name,
+        trigger: 'manual',
+        state: 'running',
+        steps,
+        step: steps[at],
+        bytes: 0,
+        attempt: 1,
+        queued_unix: Math.floor(restoring.started / 1000),
+        started_unix: Math.floor(restoring.started / 1000),
+        mode: restoring.mode,
+        copy: restoring.copy,
+      };
+    }
     // A backup asked for now shows as running for a few seconds.
     if (mockRunning.has(key)) {
       s.busy = true;
@@ -1750,6 +1809,7 @@ function mockFullBackupOverview(): BackupOverview {
 // mockBackupsOf is one subject's backups: ninety-nine for pg-dev, a few for
 // anything else that has been backed up, none for what never has.
 export function mockBackupsOf(kind: string, name: string): BackupList {
+  settleRestores();
   const now = Math.floor(Date.now() / 1000);
   const subject = mockFullBackupOverview().subjects.find(s => s.kind === kind && s.name === name);
   const count = name === 'pg-dev' ? 99 : subject?.last_ok_unix ? 3 : 0;
@@ -1770,7 +1830,7 @@ export function mockBackupsOf(kind: string, name: string): BackupList {
     truncated: false,
     unreachable: name === 'cache-db' ? ['old-nas'] : [],
     replace: subject?.recipe === 'mysql' ? 'window' : subject?.recipe ? 'swap' : '',
-    undo: null,
+    undo: mockUndos.get(`${kind}/${name}`) ?? null,
   };
 }
 
@@ -1941,4 +2001,38 @@ export function mockPausePolicy(kind: string, name: string, paused: boolean): Ba
 
 export function mockCancelJob(_id: string): void {
   mockRunning.clear();
+}
+
+const RESTORE_BUSY = 'A backup or test restore of that is already queued or running.';
+
+export function mockRestore(name: string, id: string, mode: 'replace' | 'copy'): BackupRestoreStarted {
+  const key = `service/${name}`;
+  if (mockRestoreJobs.has(key) || mockRunning.has(key)) throw new Error(RESTORE_BUSY);
+  const now = new Date();
+  const copy =
+    mode === 'copy'
+      ? `app_restored_${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`
+      : undefined;
+  mockRestoreJobs.set(key, { mode, id, copy, started: now.getTime() });
+  const reply: BackupRestoreStarted = { job: 'j-mock-r' };
+  if (copy) {
+    reply.copy = copy;
+    reply.connect = `psql -h <host> -p <port> -U app ${copy}`;
+    reply.copy_back = `pg_dump -h <host> -p <port> -U app -t <table> ${copy} | psql -h <host> -p <port> -U app app`;
+  }
+  return reply;
+}
+
+export function mockUndoRestore(name: string): { job: string } {
+  const key = `service/${name}`;
+  const undo = mockUndos.get(key);
+  if (!undo) throw new Error('there is no restore to undo');
+  if (mockRestoreJobs.has(key) || mockRunning.has(key)) throw new Error(RESTORE_BUSY);
+  mockRestoreJobs.set(key, { mode: 'undo', id: undo.backup_id, started: Date.now() });
+  return { job: 'j-mock-r' };
+}
+
+export function mockDropCopy(name: string, db: string): void {
+  if (!/^[A-Za-z0-9_]+_restored_\d{4}_[0-9a-f]{12}$/.test(db)) throw new Error('that is not the name of a copy a restore made');
+  if (!mockCopies.delete(`service/${name}/${db}`)) throw new Error('there is no such copy');
 }

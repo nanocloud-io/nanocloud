@@ -32,6 +32,7 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupRestoreStarted,
   BackupTestResult,
   BackupKeep,
   BackupWhen,
@@ -137,5 +138,14 @@ export function mockPausePolicy(_kind: string, _name: string, _paused: boolean):
   throw new Error('mock only');
 }
 export function mockCancelJob(_id: string): void {
+  throw new Error('mock only');
+}
+export function mockRestore(_name: string, _id: string, _mode: string): BackupRestoreStarted {
+  throw new Error('mock only');
+}
+export function mockUndoRestore(_name: string): { job: string } {
+  throw new Error('mock only');
+}
+export function mockDropCopy(_name: string, _db: string): void {
   throw new Error('mock only');
 }
