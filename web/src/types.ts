@@ -517,6 +517,8 @@ export interface Service {
   members?: ServiceMember[];
   vm_user: string;
   vm_password: string;
+  // How its backups stand; absent from a daemon without backups.
+  backup?: BackupSummary;
 }
 
 export interface ServiceMember {
@@ -623,4 +625,180 @@ export interface APIToken {
 export interface NewAPIToken extends APIToken {
   // The secret, shown once: the daemon keeps only its hash.
   token: string;
+}
+
+// Backups. These mirror what the daemon sends under /backups; a destination's
+// secrets read "set" or "not set" and never carry a value.
+
+export type BackupHealth = 'none' | 'ok' | 'stale' | 'failing' | 'at_risk';
+export type BackupVerifyResult = 'verified' | 'not_verified' | 'failed';
+
+export interface BackupCounts {
+  tables: number;
+  rows_estimate: number;
+}
+
+export interface BackupVerify {
+  format: number;
+  result: BackupVerifyResult;
+  reason?: string;
+  counts?: BackupCounts;
+  verified_unix: number;
+  duration_ms: number;
+}
+
+// What a service's own listing says of its backups.
+export interface BackupSummary {
+  state: BackupHealth;
+  last_ok_unix: number;
+  level: number;
+}
+
+export interface BackupItem {
+  id: string;
+  destination: string;
+  // An untrusted backup carries nothing else but its problem.
+  trusted: boolean;
+  problem?: string;
+  good: boolean;
+  started_unix?: number;
+  finished_unix?: number;
+  trigger?: string;
+  bytes?: number;
+  counts?: BackupCounts;
+  includes?: string;
+  excludes?: string;
+  verify?: BackupVerify;
+}
+
+export interface BackupUndo {
+  backup_id: string;
+  destination: string;
+  restored_id: string;
+  at_unix: number;
+}
+
+export interface BackupList {
+  backups: BackupItem[];
+  truncated: boolean;
+  // Destinations that could not be read.
+  unreachable: string[];
+  // "swap" keeps the old database until the new is ready; "window" leaves
+  // none while the restore runs; empty when the subject cannot be replaced.
+  replace: '' | 'swap' | 'window';
+  undo: BackupUndo | null;
+}
+
+export interface BackupWhen {
+  every: 'day' | 'week';
+  at: string;
+  days?: string[];
+}
+
+export interface BackupKeep {
+  daily: number;
+  weekly: number;
+  monthly: number;
+}
+
+export interface BackupPolicy {
+  // "<kind>/<name>"
+  subject: string;
+  enabled: boolean;
+  when: BackupWhen;
+  destination: string;
+  keep: BackupKeep;
+  paused: boolean;
+  sentence: string;
+}
+
+export type BackupJobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface BackupJob {
+  id: string;
+  kind: string;
+  action: 'backup' | 'verify' | 'restore';
+  subject: string;
+  trigger: string;
+  state: BackupJobState;
+  steps: string[];
+  step?: string;
+  bytes: number;
+  attempt: number;
+  backup_id?: string;
+  error?: string;
+  queued_unix: number;
+  started_unix?: number;
+  finished_unix?: number;
+  retry_at_unix?: number;
+  pruned?: number;
+  mode?: 'replace' | 'copy' | 'undo';
+  copy?: string;
+  note?: string;
+}
+
+export interface BackupHeld {
+  backups: number;
+  bytes: number;
+  oldest_unix: number;
+}
+
+export interface BackupSubject {
+  kind: 'service' | 'vm';
+  name: string;
+  policy: BackupPolicy | null;
+  health: BackupHealth;
+  last_ok_unix: number;
+  last_ok_id: string;
+  last_run_unix: number;
+  last_failed_unix: number;
+  last_error: string;
+  failures: number;
+  last_good: BackupItem | null;
+  // What each destination holds of it, by destination name.
+  held: Record<string, BackupHeld>;
+  busy: boolean;
+  job: BackupJob | null;
+  recipe?: string;
+  backupable: boolean;
+  // Why it cannot be backed up, or that it no longer exists.
+  reason?: string;
+  deleted: boolean;
+}
+
+export interface BackupDestination {
+  name: string;
+  type: string;
+  path: string;
+  level: number;
+  level_word: string;
+  non_local: boolean;
+  free_bytes: number;
+  total_bytes: number;
+  // False where the destination cannot tell, and the byte counts are zero.
+  space_known: boolean;
+  // Why it cannot be used right now.
+  problem?: string;
+  used_by: string[];
+  secrets: Record<string, string>;
+  last_test?: { ok: boolean; message: string; at_unix: number };
+}
+
+// What the subjects that no longer exist still hold at one destination.
+export interface BackupDeletedUse {
+  destination: string;
+  subjects: number;
+  backups: number;
+  bytes: number;
+  oldest_unix: number;
+  // The destination is crowded by them: ask the person to review.
+  nag: boolean;
+}
+
+export interface BackupOverview {
+  subjects: BackupSubject[];
+  destinations: BackupDestination[];
+  jobs: BackupJob[];
+  counts: Record<BackupHealth, number>;
+  deleted_use: BackupDeletedUse[];
 }

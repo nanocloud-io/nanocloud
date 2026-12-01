@@ -26,6 +26,8 @@ import type {
   UpdateStatus,
   Settings,
   APIToken,
+  BackupList,
+  BackupOverview,
 } from './types';
 
 export const MOCK_VMS: VM[] = [];
@@ -100,3 +102,9 @@ export const MOCK_SETTINGS: Settings = {
   file: { config_path: '', listen: '', image_cache_dir: '', metadata_path: '' },
 };
 export const MOCK_TOKENS: APIToken[] = [];
+export function mockBackupOverview(): BackupOverview {
+  throw new Error('mock only');
+}
+export function mockBackupsOf(_kind: string, _name: string): BackupList {
+  throw new Error('mock only');
+}

@@ -29,6 +29,14 @@ import type {
   UpdateStatus,
   Settings,
   APIToken,
+  BackupDestination,
+  BackupHealth,
+  BackupItem,
+  BackupJob,
+  BackupList,
+  BackupOverview,
+  BackupPolicy,
+  BackupSubject,
 } from './types';
 
 export const MOCK_VMS: VM[] = [
@@ -1413,3 +1421,261 @@ export const MOCK_UPDATE_STATUS: UpdateStatus = {
   available: true,
   checked_at: '2026-11-13T08:00:00Z',
 };
+
+// Backups: one subject in every state the chip can be in, and the awkward ones
+// (a 60-character name, a full destination, one that cannot be reached, deleted
+// subjects), so the design can be judged before there is a daemon. Times are
+// relative to now so "4h ago" stays four hours ago.
+
+const GB = 1024 ** 3;
+const HOUR = 3600;
+// The longest a service may be called is 40 characters, and a VM 63.
+const LONG_SERVICE = 'analytics-warehouse-prod-eu-west-reports';
+const LONG_VM = 'analytics-warehouse-production-eu-west-reporting-box-01-main';
+
+function mockDestinations(): BackupDestination[] {
+  const base = { type: 'folder', non_local: false, space_known: true, used_by: [] as string[], secrets: {} };
+  const list: (Omit<BackupDestination, 'last_test'> & { problem?: string })[] = [
+    {
+      ...base,
+      name: 'this-disk',
+      path: '/var/lib/nano-cloud/backups',
+      level: 1,
+      level_word: 'Same disk only',
+      free_bytes: 179 * GB,
+      total_bytes: 220 * GB,
+      used_by: ['pg-dev', 'orders-db', LONG_SERVICE],
+    },
+    {
+      ...base,
+      name: 'nas',
+      path: '/mnt/nas/nanocloud',
+      level: 3,
+      level_word: 'Another device',
+      non_local: true,
+      free_bytes: 3.6 * 1024 * GB,
+      total_bytes: 3.6 * 1024 * GB + 18 * GB,
+      used_by: ['cache-db', 'staging-db'],
+    },
+    // Full: nothing more fits, and the sentence about it must still fit a phone.
+    {
+      ...base,
+      name: 'usb-backup',
+      path: '/mnt/usb-backup',
+      level: 2,
+      level_word: 'Second disk',
+      free_bytes: 0,
+      total_bytes: 500 * GB,
+      used_by: ['new-db'],
+    },
+    {
+      ...base,
+      name: 'old-nas',
+      path: '/mnt/old-nas/nanocloud',
+      level: 3,
+      level_word: 'Another device',
+      non_local: true,
+      free_bytes: 0,
+      total_bytes: 0,
+      space_known: false,
+      problem: "Not mounted: /mnt/old-nas is there but the disk behind it isn't.",
+    },
+  ];
+  return list.map(d => ({
+    ...d,
+    last_test: { ok: !d.problem, message: d.problem ?? 'Writable and readable.', at_unix: Math.floor(Date.now() / 1000) - 120 },
+  }));
+}
+
+function mockBackupItems(name: string, count: number, now: number, dests: string[]): BackupItem[] {
+  return Array.from({ length: count }, (_, i) => {
+    const started = now - i * 24 * HOUR - 4 * HOUR;
+    const day = new Date(started * 1000).toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    const verify = i % 17 === 5 ? ('not_verified' as const) : ('verified' as const);
+    const item: BackupItem = {
+      id: `${day}-${(i * 2654435761 + name.length).toString(16).slice(-4).padStart(4, '0')}`,
+      destination: dests[i % dests.length],
+      trusted: true,
+      good: true,
+      started_unix: started,
+      finished_unix: started + 70,
+      trigger: i % 29 === 3 ? 'manual' : i % 31 === 7 ? 'before-restore' : 'schedule',
+      bytes: Math.round(2.1 * 1024 ** 2 + i * 1024),
+      counts: { tables: 14, rows_estimate: 1_200_000 + i * 500 },
+      verify: {
+        format: 1,
+        result: verify,
+        reason: verify === 'not_verified' ? 'there was not room in the VM' : undefined,
+        verified_unix: started + 180,
+        duration_ms: 108_000,
+      },
+    };
+    return item;
+  });
+}
+
+const MOCK_SUBJECT_BASE = {
+  held: {},
+  busy: false,
+  job: null,
+  backupable: true,
+  deleted: false,
+  last_run_unix: 0,
+  last_failed_unix: 0,
+  last_error: '',
+  failures: 0,
+};
+
+export function mockBackupOverview(): BackupOverview {
+  const now = Math.floor(Date.now() / 1000);
+  const dests = mockDestinations();
+  const nightly: BackupPolicy['when'] = { every: 'day', at: '04:00' };
+  const policy = (name: string, over: Partial<BackupPolicy> = {}): BackupPolicy => ({
+    subject: `service/${name}`,
+    enabled: true,
+    when: nightly,
+    destination: 'this-disk',
+    keep: { daily: 7, weekly: 4, monthly: 3 },
+    paused: false,
+    sentence: 'Every night at 04:00 · keep 7 daily, 4 weekly, 3 monthly',
+    ...over,
+  });
+  const good = (name: string, ago: number, over: Partial<BackupItem> = {}): BackupItem => ({
+    ...mockBackupItems(name, 1, now - ago + 4 * HOUR, ['this-disk'])[0],
+    ...over,
+  });
+  const job = (action: BackupJob['action'], state: BackupJob['state'], over: Partial<BackupJob> = {}): BackupJob => ({
+    id: `j-${Math.abs(over.bytes ?? 0)
+      .toString(16)
+      .padStart(8, '0')}`,
+    kind: 'service',
+    action,
+    subject: '',
+    trigger: 'schedule',
+    state,
+    steps: ['dump', 'upload', 'sign', 'commit', 'verify'],
+    bytes: 0,
+    attempt: 1,
+    queued_unix: now - 90,
+    started_unix: state === 'running' ? now - 60 : undefined,
+    ...over,
+  });
+  const subject = (name: string, over: Partial<BackupSubject>): BackupSubject => ({
+    kind: 'service',
+    name,
+    policy: policy(name),
+    health: 'ok',
+    last_ok_unix: 0,
+    last_ok_id: '',
+    last_good: null,
+    recipe: 'postgres',
+    ...MOCK_SUBJECT_BASE,
+    ...over,
+  });
+
+  const subjects: BackupSubject[] = [
+    subject('pg-dev', {
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('pg-dev', 4 * HOUR),
+      held: { 'this-disk': { backups: 99, bytes: 210 * 1024 ** 2, oldest_unix: now - 99 * 24 * HOUR } },
+    }),
+    subject('orders-db', {
+      recipe: 'mysql',
+      policy: policy('orders-db', { destination: 'this-disk' }),
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('orders-db', 4 * HOUR, {
+        verify: { format: 1, result: 'not_verified', reason: 'there was not room in the VM', verified_unix: now, duration_ms: 0 },
+      }),
+    }),
+    subject('reports-db', {
+      last_ok_unix: now - 28 * HOUR,
+      last_good: good('reports-db', 28 * HOUR),
+      busy: true,
+      job: job('backup', 'running', { subject: 'reports-db', bytes: 1.3 * GB, step: 'dump' }),
+    }),
+    subject('billing-db', {
+      last_ok_unix: now - 27 * HOUR,
+      last_good: good('billing-db', 27 * HOUR),
+      busy: true,
+      job: job('backup', 'queued', { subject: 'billing-db' }),
+    }),
+    subject(LONG_SERVICE, { health: 'stale', last_ok_unix: now - 3 * 24 * HOUR, last_good: good(LONG_SERVICE, 3 * 24 * HOUR) }),
+    subject('cache-db', {
+      health: 'at_risk',
+      failures: 3,
+      policy: policy('cache-db', { destination: 'nas' }),
+      last_ok_unix: now - 3 * 24 * HOUR - 6 * HOUR,
+      last_good: good('cache-db', 3 * 24 * HOUR + 6 * HOUR),
+      last_failed_unix: now - 2 * HOUR,
+      last_run_unix: now - 2 * HOUR,
+      last_error: "Not mounted: /mnt/nas is there but the disk behind it isn't.",
+    }),
+    subject('staging-db', {
+      policy: policy('staging-db', { paused: true, destination: 'nas' }),
+      last_ok_unix: now - 6 * 24 * HOUR,
+      last_good: good('staging-db', 6 * 24 * HOUR),
+    }),
+    subject('new-db', { health: 'none', policy: policy('new-db', { destination: 'usb-backup' }) }),
+    subject('scratch-db', { health: 'none', policy: null }),
+    subject('restore-demo', {
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('restore-demo', 4 * HOUR),
+      busy: true,
+      job: job('restore', 'running', { subject: 'restore-demo', steps: ['fetch', 'before', 'restore'], step: 'restore', mode: 'replace' }),
+    }),
+    ...['dev-box', LONG_VM].map(name => ({
+      ...subject(name, { health: 'none', policy: null, recipe: undefined }),
+      kind: 'vm' as const,
+      backupable: false,
+      reason: 'VM backups are not available in this version yet.',
+    })),
+    ...['old-crm-db', 'temp-migration-db'].map((name, i) =>
+      subject(name, {
+        deleted: true,
+        backupable: false,
+        policy: null,
+        reason: 'It no longer exists. Its backups are kept.',
+        last_ok_unix: now - (40 + i * 50) * 24 * HOUR,
+        last_good: good(name, (40 + i * 50) * 24 * HOUR),
+        held: { 'this-disk': { backups: 12 - i * 5, bytes: (3 - i) * GB, oldest_unix: now - 120 * 24 * HOUR } },
+      }),
+    ),
+  ];
+
+  const counts: Record<BackupHealth, number> = { none: 0, ok: 0, stale: 0, failing: 0, at_risk: 0 };
+  for (const s of subjects) counts[s.health]++;
+  return {
+    subjects,
+    destinations: dests,
+    jobs: subjects.flatMap(s => (s.job ? [s.job] : [])),
+    counts,
+    deleted_use: [{ destination: 'this-disk', subjects: 2, backups: 19, bytes: 4 * GB, oldest_unix: now - 120 * 24 * HOUR, nag: false }],
+  };
+}
+
+// mockBackupsOf is one subject's backups: ninety-nine for pg-dev, a few for
+// anything else that has been backed up, none for what never has.
+export function mockBackupsOf(kind: string, name: string): BackupList {
+  const now = Math.floor(Date.now() / 1000);
+  const subject = mockBackupOverview().subjects.find(s => s.kind === kind && s.name === name);
+  const count = name === 'pg-dev' ? 99 : subject?.last_ok_unix ? 3 : 0;
+  const where = name === 'pg-dev' ? ['this-disk', 'this-disk', 'nas'] : [subject?.policy?.destination ?? 'this-disk'];
+  const backups = mockBackupItems(name, count, now, where);
+  if (name === 'pg-dev') {
+    // A backup the box cannot vouch for shows only its id and why.
+    backups[40] = {
+      id: backups[40].id,
+      destination: backups[40].destination,
+      trusted: false,
+      good: false,
+      problem: "This backup's record was not signed by this box, so it cannot be restored.",
+    };
+  }
+  return {
+    backups,
+    truncated: false,
+    unreachable: name === 'cache-db' ? ['old-nas'] : [],
+    replace: subject?.recipe === 'mysql' ? 'window' : subject?.recipe ? 'swap' : '',
+    undo: null,
+  };
+}

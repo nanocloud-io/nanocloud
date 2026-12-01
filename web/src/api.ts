@@ -33,6 +33,8 @@ import type {
   SettingsPatch,
   APIToken,
   NewAPIToken,
+  BackupList,
+  BackupOverview,
 } from './types';
 
 import {
@@ -72,6 +74,8 @@ import {
   mockSnapshotChange,
   mockCluster,
   mockMonitoring,
+  mockBackupOverview,
+  mockBackupsOf,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -683,6 +687,24 @@ export function withRecipeLists(r: ServiceRecipe): ServiceRecipe {
     outputs: r.outputs ?? [],
     files: r.files ?? [],
   };
+}
+
+// Backups
+
+export async function fetchBackups(): Promise<BackupOverview> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackupOverview();
+  }
+  return apiFetch<BackupOverview>('/backups');
+}
+
+export async function fetchBackupsOf(kind: 'service' | 'vm', name: string): Promise<BackupList> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackupsOf(kind, name);
+  }
+  return apiFetch<BackupList>(`/backups/${kind}/${encodeURIComponent(name)}`);
 }
 
 export async function listServices(): Promise<Service[]> {
