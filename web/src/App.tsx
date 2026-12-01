@@ -134,7 +134,7 @@ export default function App() {
     cancel: handleCancelPullImage,
   } = useImages(pushError);
   const { services, setServices, error: servicesError, catalog: serviceCatalog, refresh: fetchServices } = useServices();
-  const { overview: backups, error: backupsError } = useBackups();
+  const { overview: backups, error: backupsError, refresh: refreshBackups } = useBackups();
   const backupNeeds = backups ? needsYou(backups) : [];
 
   const [launchRecipe, setLaunchRecipe] = useState<ServiceRecipe | null>(null);
@@ -611,7 +611,7 @@ export default function App() {
 
           {view === 'backups' && (
             <ErrorBoundary label="Backups">
-              <BackupsPage overview={backups} error={backupsError} services={services} events={events} />
+              <BackupsPage overview={backups} error={backupsError} services={services} events={events} onChanged={refreshBackups} />
             </ErrorBoundary>
           )}
 

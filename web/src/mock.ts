@@ -37,6 +37,7 @@ import type {
   BackupOverview,
   BackupPolicy,
   BackupSubject,
+  BackupTestResult,
 } from './types';
 
 export const MOCK_VMS: VM[] = [
@@ -1459,7 +1460,14 @@ const HOUR = 3600;
 const LONG_SERVICE = 'analytics-warehouse-prod-eu-west-reports';
 const LONG_VM = 'analytics-warehouse-production-eu-west-reporting-box-01-main';
 
+// The destinations are kept between calls so that adding, moving and removing
+// one in the mock sticks, like the daemon.
+let mockDestinationList: BackupDestination[] | null = null;
 function mockDestinations(): BackupDestination[] {
+  return (mockDestinationList ??= buildMockDestinations());
+}
+
+function buildMockDestinations(): BackupDestination[] {
   const base = { type: 'folder', non_local: false, space_known: true, used_by: [] as string[], secrets: {} };
   const list: (Omit<BackupDestination, 'last_test'> & { problem?: string })[] = [
     {
@@ -1732,4 +1740,105 @@ export function mockBackupsOf(kind: string, name: string): BackupList {
     replace: subject?.recipe === 'mysql' ? 'window' : subject?.recipe ? 'swap' : '',
     undo: null,
   };
+}
+
+const MOCK_NON_LOCAL =
+  "This disk can be carried away or is shared over the network, so its backups must be encrypted. Nano Cloud can't encrypt backups yet in this version.";
+
+function mockBadPath(path: string): void {
+  if (!path.startsWith('/') || path === '/') throw new Error('path must be an absolute folder other than /');
+}
+
+// mockTestDestination answers the way the daemon does for the paths a person
+// is likely to try: a second disk, a network share, a folder the service's
+// sandbox refuses, and one whose disk is not mounted.
+export function mockTestDestination(target: { name: string } | { path: string }): BackupTestResult {
+  const now = Math.floor(Date.now() / 1000);
+  const base = {
+    ok: false,
+    at_unix: now,
+    level: 0,
+    level_word: 'Not backed up',
+    non_local: false,
+    free_bytes: 0,
+    total_bytes: 0,
+    space_known: false,
+  };
+  if ('name' in target) {
+    const d = mockDestinations().find(x => x.name === target.name);
+    if (!d) throw new Error('there is no destination of that name');
+    return d.problem
+      ? { ...base, message: d.problem }
+      : {
+          ...base,
+          ok: true,
+          message: 'Writable and readable.',
+          level: d.level,
+          level_word: d.level_word,
+          free_bytes: d.free_bytes,
+          total_bytes: d.total_bytes,
+          space_known: d.space_known,
+        };
+  }
+  const path = target.path;
+  mockBadPath(path);
+  if (/^\/(root|etc|usr)(\/|$)/.test(path)) {
+    return {
+      ...base,
+      message: `nano-cloud cannot write to ${path}: permission denied. If the directory is fine, the service's sandbox is refusing it; allow it with:\n  sudo systemctl edit nanocloud   # add the two lines:\n  [Service]\n  ReadWritePaths=${path}\nthen: sudo systemctl restart nanocloud`,
+    };
+  }
+  if (/^\/(mnt\/(nas|share)|media|net)(\/|$)/.test(path))
+    return { ...base, message: MOCK_NON_LOCAL, non_local: true, level: 3, level_word: 'Another device' };
+  if (path.startsWith('/mnt/unmounted'))
+    return { ...base, message: "The folder is there but the disk behind it isn't mounted. Nothing was written." };
+  const second = path.startsWith('/mnt/') || path.startsWith('/srv/');
+  return {
+    ...base,
+    ok: true,
+    message: 'Writable and readable.',
+    level: second ? 2 : 1,
+    level_word: second ? 'Second disk' : 'Same disk only',
+    free_bytes: 400 * GB,
+    total_bytes: 1024 * GB,
+    space_known: true,
+  };
+}
+
+export function mockSaveDestination(name: string, path: string, create: boolean): BackupDestination {
+  mockBadPath(path);
+  const list = mockDestinations();
+  const at = list.findIndex(d => d.name === name);
+  if (create && at >= 0) throw new Error('A destination with that name already exists.');
+  if (!create && (at < 0 || name === 'this-disk'))
+    throw new Error(at < 0 ? 'there is no destination of that name' : 'This disk is built in and cannot be changed.');
+  const t = mockTestDestination({ path });
+  if (!t.ok) throw new Error(t.message);
+  const d: BackupDestination = {
+    name,
+    type: 'folder',
+    path,
+    level: t.level,
+    level_word: t.level_word,
+    non_local: t.non_local,
+    free_bytes: t.free_bytes,
+    total_bytes: t.total_bytes,
+    space_known: t.space_known,
+    used_by: at >= 0 ? list[at].used_by : [],
+    secrets: {},
+    last_test: { ok: true, message: t.message, at_unix: t.at_unix },
+  };
+  if (at >= 0) list[at] = d;
+  else list.push(d);
+  return d;
+}
+
+export function mockRemoveDestination(name: string): void {
+  const list = mockDestinations();
+  const at = list.findIndex(d => d.name === name);
+  if (name === 'this-disk') throw new Error('This disk is built in and cannot be removed.');
+  if (at < 0) throw new Error('there is no destination of that name');
+  const users = list[at].used_by;
+  if (users.length > 0) throw new Error(`Used by ${users.length} schedules: ${users.join(', ')}. Move them first.`);
+  list.splice(at, 1);
 }

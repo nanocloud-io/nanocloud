@@ -802,3 +802,16 @@ export interface BackupOverview {
   counts: Record<BackupHealth, number>;
   deleted_use: BackupDeletedUse[];
 }
+
+// What testing a destination found. A failed test is a result, not an error.
+export interface BackupTestResult {
+  ok: boolean;
+  message: string;
+  at_unix: number;
+  level: number;
+  level_word: string;
+  non_local: boolean;
+  free_bytes: number;
+  total_bytes: number;
+  space_known: boolean;
+}

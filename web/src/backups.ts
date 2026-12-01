@@ -267,7 +267,7 @@ export function whereWords(s: BackupSubject, destinations: BackupDestination[]):
 
 // spaceWords is a destination's room. A full one says how full, in bytes, so
 // "0 free" is never read as a missing figure.
-export function spaceWords(d: BackupDestination): string {
+export function spaceWords(d: Pick<BackupDestination, 'space_known' | 'free_bytes' | 'total_bytes'>): string {
   if (!d.space_known) return 'Free space unknown';
   if (d.free_bytes === 0) return `Full: 0 bytes free of ${formatBytes(d.total_bytes, 0)}`;
   return `${formatBytes(d.free_bytes, 0)} free of ${formatBytes(d.total_bytes, 0)}`;
@@ -288,4 +288,15 @@ export function filterSubjects(o: BackupOverview, f: SubjectFilter): BackupSubje
     default:
       return o.subjects.filter(s => !s.deleted);
   }
+}
+
+// A destination's name: what the daemon accepts, mirrored here so a bad one is
+// refused before anything is tested.
+export const DESTINATION_NAME_PATTERN = /^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$/;
+
+// sandboxPath is the folder the daemon's service sandbox refused, when that is
+// why a destination failed its test: the message then names it as the line to
+// allow in a systemd drop-in. null for any other failure.
+export function sandboxPath(message: string): string | null {
+  return /ReadWritePaths=(\S+)/.exec(message)?.[1] ?? null;
 }

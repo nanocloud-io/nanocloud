@@ -1,9 +1,13 @@
-import type { ReactNode } from 'react';
-import type { BackupOverview, NanoEvent, Service } from '../../types';
+import { useState, type ReactNode } from 'react';
+import { removeBackupDestination, testBackupDestination } from '../../api';
+import type { BackupDestination, BackupOverview, NanoEvent, Service } from '../../types';
 import { backupStatus, type BackupStatus } from '../../backups';
+import { Button } from '../../ui/Button';
 import { Card } from '../../ui/Card';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import { EventsFeed } from '../EventsFeed';
-import { DestinationList } from './DestinationList';
+import { DestinationDialog } from './DestinationDialog';
+import { DestinationList, resultNote } from './DestinationList';
 import { NeedsYouList } from './NeedsYouList';
 import { SubjectTable } from './SubjectTable';
 import { Step } from '../../ui/Step';
@@ -16,6 +20,8 @@ interface BackupsPageProps {
   services: Service[];
   // The daemon's event feed; only the backup events are shown.
   events: NanoEvent[];
+  // Called after a change here, so the page reads the daemon again.
+  onChanged: () => void;
 }
 
 // nothingSetUp is a box where no schedule exists and no backup has ever been
@@ -31,7 +37,55 @@ function joinWords(items: string[]): string {
 // BackupsPage opens with the facts about how safe everything is. Below them it
 // lists only what needs the person (added in S33); when nothing is set up it
 // is a short way to begin instead.
-export function BackupsPage({ overview, error, services, events }: BackupsPageProps) {
+type DestinationDialogState = { edit?: BackupDestination; initial?: 'this-disk' | 'folder' } | null;
+
+export function BackupsPage({ overview, error, services, events, onChanged }: BackupsPageProps) {
+  const [dialog, setDialog] = useState<DestinationDialogState>(null);
+  const [notes, setNotes] = useState<Record<string, { text: string; ok: boolean }>>({});
+  const [testing, setTesting] = useState<string | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
+
+  const note = (name: string, n: { text: string; ok: boolean } | null) =>
+    setNotes(prev => {
+      const next = { ...prev };
+      if (n) next[name] = n;
+      else delete next[name];
+      return next;
+    });
+
+  async function testOne(d: BackupDestination) {
+    setTesting(d.name);
+    note(d.name, null);
+    try {
+      note(d.name, resultNote(await testBackupDestination({ name: d.name })));
+    } catch (e) {
+      note(d.name, { text: e instanceof Error ? e.message : String(e), ok: false });
+    } finally {
+      setTesting(null);
+    }
+  }
+
+  async function removeOne(d: BackupDestination) {
+    note(d.name, null);
+    if (d.used_by.length > 0) {
+      note(d.name, { text: `Used by ${d.used_by.length} schedules: ${d.used_by.join(', ')}. Move them first.`, ok: false });
+      return;
+    }
+    const held = overview ? overview.subjects.reduce((n, s) => n + (s.held[d.name]?.backups ?? 0), 0) : 0;
+    const ok = await confirm({
+      title: `Remove ${d.name}?`,
+      body: `Nano Cloud stops using it. ${held > 0 ? `The ${held} backups in it stay` : 'Anything in it stays'} where ${held > 0 ? 'they are' : 'it is'}.`,
+      confirmLabel: 'Remove destination',
+    });
+    if (!ok) return;
+    try {
+      await removeBackupDestination(d.name);
+      onChanged();
+    } catch (e) {
+      note(d.name, { text: e instanceof Error ? e.message : String(e), ok: false });
+    }
+  }
+
   const status = overview ? backupStatus(overview) : null;
   const empty = overview !== null && nothingSetUp(overview);
   const backupEvents = events.filter(e => e.kind.startsWith('backup.'));
@@ -62,19 +116,37 @@ export function BackupsPage({ overview, error, services, events }: BackupsPagePr
 
       {!overview && !error && <p className="nd-card-text">Loading backups…</p>}
 
-      {overview && empty && <FirstSteps overview={overview} services={services} />}
+      {overview && empty && <FirstSteps overview={overview} services={services} onChoose={initial => setDialog({ initial })} />}
       {overview && !empty && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--nd-space-4)' }}>
           {status && <StatusCard status={status} />}
           <NeedsYouList overview={overview} />
           <SubjectTable overview={overview} />
-          <DestinationList destinations={overview.destinations} />
+          <DestinationList
+            destinations={overview.destinations}
+            notes={notes}
+            testing={testing}
+            onAdd={() => setDialog({})}
+            onTest={d => void testOne(d)}
+            onEdit={d => setDialog({ edit: d })}
+            onRemove={d => void removeOne(d)}
+          />
           {backupEvents.length > 0 && (
             <section aria-label="Activity" style={{ maxWidth: 960 }}>
               <EventsFeed events={backupEvents} />
             </section>
           )}
         </div>
+      )}
+      {confirmDialog}
+      {dialog && overview && (
+        <DestinationDialog
+          edit={dialog.edit}
+          initial={dialog.initial}
+          existing={overview.destinations}
+          onClose={() => setDialog(null)}
+          onSaved={onChanged}
+        />
       )}
     </div>
   );
@@ -126,7 +198,15 @@ function StatusCard({ status: s }: { status: BackupStatus }) {
 // FirstSteps is the page when nothing is set up: where backups go, what to
 // protect (databases first, since that is where data cannot be rebuilt), and
 // how to check the first one.
-function FirstSteps({ overview, services }: { overview: BackupOverview; services: Service[] }) {
+function FirstSteps({
+  overview,
+  services,
+  onChoose,
+}: {
+  overview: BackupOverview;
+  services: Service[];
+  onChoose: (c: 'this-disk' | 'folder') => void;
+}) {
   const recipeOf = new Map(services.map(s => [s.name, s.recipe_name]));
   const databases = overview.subjects
     .filter(s => s.backupable && !s.deleted)
@@ -140,6 +220,14 @@ function FirstSteps({ overview, services }: { overview: BackupOverview; services
       <ol style={{ listStyle: 'none', margin: 'var(--nd-space-4) 0 0', padding: 0, display: 'grid', gap: 'var(--nd-space-4)' }}>
         <Step n={1} done={false} title="Choose where they go">
           This disk works now, but it only protects against mistakes, not a dead disk.
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <Button size="sm" onClick={() => onChoose('this-disk')}>
+              Use this disk
+            </Button>
+            <Button size="sm" onClick={() => onChoose('folder')}>
+              Add a folder
+            </Button>
+          </div>
         </Step>
         <Step n={2} done={false} title="Choose what to protect">
           {databases.length > 0

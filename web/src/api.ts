@@ -33,8 +33,10 @@ import type {
   SettingsPatch,
   APIToken,
   NewAPIToken,
+  BackupDestination,
   BackupList,
   BackupOverview,
+  BackupTestResult,
 } from './types';
 
 import {
@@ -76,6 +78,9 @@ import {
   mockMonitoring,
   mockBackupOverview,
   mockBackupsOf,
+  mockTestDestination,
+  mockSaveDestination,
+  mockRemoveDestination,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -705,6 +710,42 @@ export async function fetchBackupsOf(kind: 'service' | 'vm', name: string): Prom
     return mockBackupsOf(kind, name);
   }
   return apiFetch<BackupList>(`/backups/${kind}/${encodeURIComponent(name)}`);
+}
+
+// testBackupDestination checks a saved destination by name, or a folder that is
+// not saved yet by path. A destination that fails is still an answer.
+export async function testBackupDestination(target: { name: string } | { path: string }): Promise<BackupTestResult> {
+  if (IS_MOCK) {
+    await delay(500);
+    return mockTestDestination(target);
+  }
+  return apiFetch<BackupTestResult>('/backups/destinations/test', jsonInit('POST', target));
+}
+
+export async function addBackupDestination(name: string, path: string): Promise<BackupDestination> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSaveDestination(name, path, true);
+  }
+  return apiFetch<BackupDestination>('/backups/destinations', jsonInit('POST', { name, type: 'folder', path }));
+}
+
+// editBackupDestination moves a folder; the backups already in the old one stay there.
+export async function editBackupDestination(name: string, path: string): Promise<BackupDestination> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSaveDestination(name, path, false);
+  }
+  return apiFetch<BackupDestination>(`/backups/destinations/${encodeURIComponent(name)}`, jsonInit('PATCH', { path }));
+}
+
+// removeBackupDestination stops using a destination; its backups are never touched.
+export async function removeBackupDestination(name: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockRemoveDestination(name);
+  }
+  await apiFetch<void>(`/backups/destinations/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
 export async function listServices(): Promise<Service[]> {

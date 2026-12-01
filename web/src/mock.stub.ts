@@ -26,8 +26,10 @@ import type {
   UpdateStatus,
   Settings,
   APIToken,
+  BackupDestination,
   BackupList,
   BackupOverview,
+  BackupTestResult,
 } from './types';
 
 export const MOCK_VMS: VM[] = [];
@@ -106,5 +108,14 @@ export function mockBackupOverview(): BackupOverview {
   throw new Error('mock only');
 }
 export function mockBackupsOf(_kind: string, _name: string): BackupList {
+  throw new Error('mock only');
+}
+export function mockTestDestination(_target: { name: string } | { path: string }): BackupTestResult {
+  throw new Error('mock only');
+}
+export function mockSaveDestination(_name: string, _path: string, _create: boolean): BackupDestination {
+  throw new Error('mock only');
+}
+export function mockRemoveDestination(_name: string): void {
   throw new Error('mock only');
 }
