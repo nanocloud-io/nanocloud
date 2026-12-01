@@ -1,0 +1,136 @@
+import type { ReactNode } from 'react';
+import type { BackupOverview, Service } from '../../types';
+import { backupStatus, type BackupStatus } from '../../backups';
+import { Card } from '../../ui/Card';
+import { Step } from '../../ui/Step';
+
+interface BackupsPageProps {
+  // null until the first read has come back.
+  overview: BackupOverview | null;
+  error: string | null;
+  // The services, for the name of each recipe ("PostgreSQL") in the empty state.
+  services: Service[];
+}
+
+// nothingSetUp is a box where no schedule exists and no backup has ever been
+// taken, so there is no state to report, only a way to begin.
+function nothingSetUp(o: BackupOverview): boolean {
+  return o.subjects.every(s => !s.policy && !s.deleted && s.last_ok_unix === 0 && !s.job);
+}
+
+function joinWords(items: string[]): string {
+  return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+// BackupsPage opens with the facts about how safe everything is. Below them it
+// lists only what needs the person (added in S33); when nothing is set up it
+// is a short way to begin instead.
+export function BackupsPage({ overview, error, services }: BackupsPageProps) {
+  const status = overview ? backupStatus(overview) : null;
+  const empty = overview !== null && nothingSetUp(overview);
+
+  return (
+    <div style={{ padding: '28px clamp(16px, 3vw, 40px) 60px', maxWidth: 1320, width: '100%' }}>
+      <h1 style={{ margin: '0 0 4px', fontSize: 28, fontWeight: 650, letterSpacing: '-0.025em' }}>Backups</h1>
+      <p style={{ margin: '0 0 24px', color: 'var(--nd-muted)', fontSize: 14 }}>
+        Copies of your databases, kept on a schedule. Each one is test-restored after it is taken.
+      </p>
+
+      {error && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 20,
+            padding: '12px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--nd-danger-line)',
+            background: 'var(--nd-danger-bg)',
+            color: 'var(--nd-danger)',
+            fontSize: 13.5,
+          }}
+        >
+          Couldn't load backups: {error}
+        </div>
+      )}
+
+      {!overview && !error && <p className="nd-card-text">Loading backups…</p>}
+
+      {overview && empty && <FirstSteps overview={overview} services={services} />}
+      {overview && !empty && status && <StatusCard status={status} />}
+    </div>
+  );
+}
+
+function Fact({ label, children, tone }: { label: string; children: ReactNode; tone?: 'danger' | 'alert' }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(120px, 160px) 1fr', gap: 'var(--nd-space-3)', padding: '6px 0' }}>
+      <dt style={{ color: 'var(--nd-muted)', fontSize: 14 }}>{label}</dt>
+      <dd style={{ margin: 0, fontSize: 14, fontVariantNumeric: 'tabular-nums', color: tone ? `var(--nd-${tone})` : undefined }}>
+        {children}
+      </dd>
+    </div>
+  );
+}
+
+// StatusCard is the counts and the best protection, as rows. A row for a kind
+// of trouble appears only when there is some.
+function StatusCard({ status: s }: { status: BackupStatus }) {
+  return (
+    <Card aria-labelledby="backups-status" style={{ maxWidth: 720 }}>
+      <h2 id="backups-status" className="nd-card-title">
+        Status
+      </h2>
+      <dl style={{ margin: 'var(--nd-space-3) 0 0' }}>
+        <Fact label="Backed up">
+          {s.backedUp} of {s.total}
+        </Fact>
+        {s.failing > 0 && (
+          <Fact label="Failing" tone="danger">
+            {s.failing}
+          </Fact>
+        )}
+        {s.stale > 0 && (
+          <Fact label="Out of date" tone="alert">
+            {s.stale}
+          </Fact>
+        )}
+        {s.never > 0 && <Fact label="Never backed up">{s.never}</Fact>}
+        {s.protection && <Fact label="Best protection">{s.protection}</Fact>}
+      </dl>
+      <p className="nd-card-text" style={{ marginTop: 'var(--nd-space-3)' }}>
+        {s.note}
+      </p>
+    </Card>
+  );
+}
+
+// FirstSteps is the page when nothing is set up: where backups go, what to
+// protect (databases first, since that is where data cannot be rebuilt), and
+// how to check the first one.
+function FirstSteps({ overview, services }: { overview: BackupOverview; services: Service[] }) {
+  const recipeOf = new Map(services.map(s => [s.name, s.recipe_name]));
+  const databases = overview.subjects
+    .filter(s => s.backupable && !s.deleted)
+    .map(s => (recipeOf.has(s.name) ? `${s.name} (${recipeOf.get(s.name)})` : s.name));
+  return (
+    <Card aria-labelledby="backups-first" style={{ maxWidth: 720 }}>
+      <h2 id="backups-first" className="nd-card-title">
+        Nothing is backed up yet
+      </h2>
+      <p className="nd-card-text">Backups are files Nano Cloud writes on a schedule you choose.</p>
+      <ol style={{ listStyle: 'none', margin: 'var(--nd-space-4) 0 0', padding: 0, display: 'grid', gap: 'var(--nd-space-4)' }}>
+        <Step n={1} done={false} title="Choose where they go">
+          This disk works now, but it only protects against mistakes, not a dead disk.
+        </Step>
+        <Step n={2} done={false} title="Choose what to protect">
+          {databases.length > 0
+            ? `${joinWords(databases)} hold${databases.length === 1 ? 's' : ''} data that can't be rebuilt.`
+            : 'Databases you launch from Services appear here. Nothing else can be backed up in this version.'}
+        </Step>
+        <Step n={3} done={false} title="Check the first one">
+          After the first scheduled run, open the service and look at its Backups.
+        </Step>
+      </ol>
+    </Card>
+  );
+}

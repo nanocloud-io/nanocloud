@@ -309,6 +309,26 @@ select:focus-visible {
   display: none;
 }
 
+/* How many backups need the person, beside the Backups link. */
+.nd-nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--nd-text-xs);
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nd-nav-badge[data-tone='danger'] {
+  background: var(--nd-danger-bg);
+  color: var(--nd-danger);
+}
+.nd-nav-badge[data-tone='alert'] {
+  background: var(--nd-alert-bg);
+  color: var(--nd-alert);
+}
+
 @media (max-width: 760px) {
   .nd-shell {
     flex-direction: column;
@@ -328,13 +348,22 @@ select:focus-visible {
   .nd-sidebar-brand {
     flex: 1;
   }
-  /* The four links share the row rather than scroll it off-screen. */
+  /* The five links share the row rather than scroll it off-screen. */
   .nd-sidebar-nav {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     width: 100%;
   }
+  .nd-nav-badge {
+    position: absolute;
+    top: 0;
+    right: 4px;
+    margin: 0;
+    min-width: 18px;
+    padding: 0 5px;
+  }
   .nd-nav-link {
+    position: relative;
     flex-direction: column;
     justify-content: center;
     gap: 4px !important;

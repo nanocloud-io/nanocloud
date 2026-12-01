@@ -1527,6 +1527,34 @@ const MOCK_SUBJECT_BASE = {
 };
 
 export function mockBackupOverview(): BackupOverview {
+  const all = mockFullBackupOverview();
+  // ?backups=empty or ?backups=good shows the page before anything is set up,
+  // and with everything fine on one disk; the default is every state at once.
+  const variant = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('backups');
+  if (variant !== 'empty' && variant !== 'good') return all;
+  const subjects = all.subjects
+    .filter(s => ['pg-dev', 'orders-db'].includes(s.name))
+    .map(s =>
+      variant === 'good'
+        ? { ...s, job: null, busy: false }
+        : {
+            ...s,
+            policy: null,
+            health: 'none' as const,
+            last_ok_unix: 0,
+            last_ok_id: '',
+            last_good: null,
+            held: {},
+            job: null,
+            busy: false,
+          },
+    );
+  const counts: Record<BackupHealth, number> = { none: 0, ok: 0, stale: 0, failing: 0, at_risk: 0 };
+  for (const s of subjects) counts[s.health]++;
+  return { subjects, destinations: all.destinations.slice(0, 1), jobs: [], counts, deleted_use: [] };
+}
+
+function mockFullBackupOverview(): BackupOverview {
   const now = Math.floor(Date.now() / 1000);
   const dests = mockDestinations();
   const nightly: BackupPolicy['when'] = { every: 'day', at: '04:00' };
@@ -1657,7 +1685,7 @@ export function mockBackupOverview(): BackupOverview {
 // anything else that has been backed up, none for what never has.
 export function mockBackupsOf(kind: string, name: string): BackupList {
   const now = Math.floor(Date.now() / 1000);
-  const subject = mockBackupOverview().subjects.find(s => s.kind === kind && s.name === name);
+  const subject = mockFullBackupOverview().subjects.find(s => s.kind === kind && s.name === name);
   const count = name === 'pg-dev' ? 99 : subject?.last_ok_unix ? 3 : 0;
   const where = name === 'pg-dev' ? ['this-disk', 'this-disk', 'nas'] : [subject?.policy?.destination ?? 'this-disk'];
   const backups = mockBackupItems(name, count, now, where);

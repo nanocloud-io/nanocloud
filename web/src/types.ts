@@ -559,7 +559,7 @@ export interface CreateServicePayload {
 }
 
 // App routing
-export type View = 'services' | 'service' | 'dashboard' | 'images' | 'detail' | 'settings';
+export type View = 'services' | 'service' | 'dashboard' | 'images' | 'backups' | 'detail' | 'settings';
 
 // GET /system/update: whether a newer release exists. The daemon never
 // installs one; `sudo nanocloud update` on the host does.

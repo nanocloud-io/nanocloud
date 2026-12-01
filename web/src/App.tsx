@@ -49,6 +49,9 @@ import { useInterval } from './hooks/useInterval';
 import { useHostStatus, useReadiness, useUpdateTag } from './hooks/useHost';
 import { useImages } from './hooks/useImages';
 import { useServices } from './hooks/useServices';
+import { useBackups } from './hooks/useBackups';
+import { BackupsPage } from './components/backups/BackupsPage';
+import { needsYou } from './backups';
 import { routeForView, useRoute } from './route';
 import { CommandPalette, isPaletteShortcut, type Command } from './ui/CommandPalette';
 import { Spinner } from './ui/Spinner';
@@ -131,6 +134,8 @@ export default function App() {
     cancel: handleCancelPullImage,
   } = useImages(pushError);
   const { services, setServices, error: servicesError, catalog: serviceCatalog, refresh: fetchServices } = useServices();
+  const { overview: backups, error: backupsError } = useBackups();
+  const backupNeeds = backups ? needsYou(backups) : [];
 
   const [launchRecipe, setLaunchRecipe] = useState<ServiceRecipe | null>(null);
   const [serviceBusy, setServiceBusy] = useState(false);
@@ -482,6 +487,7 @@ export default function App() {
           currentService={view === 'service' ? selectedService : null}
           onOpenService={openService}
           updateTag={updateTag}
+          backupsNeedYou={{ count: backupNeeds.length, failing: backupNeeds.some(n => n.kind === 'failing') }}
         />
 
         <main
@@ -600,6 +606,12 @@ export default function App() {
                   handleOpenDetail(name);
                 }}
               />
+            </ErrorBoundary>
+          )}
+
+          {view === 'backups' && (
+            <ErrorBoundary label="Backups">
+              <BackupsPage overview={backups} error={backupsError} services={services} />
             </ErrorBoundary>
           )}
 

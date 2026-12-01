@@ -1,5 +1,5 @@
 import { formatBytes, formatRelativeTime, type BackupKey } from './design';
-import type { BackupDestination, BackupHealth, BackupJob, BackupSubject, BackupVerifyResult } from './types';
+import type { BackupDestination, BackupHealth, BackupJob, BackupOverview, BackupSubject, BackupVerifyResult } from './types';
 
 // What describeBackup needs to know about one machine or service. It is the
 // subset of a BackupSubject the chip reads, so a service's own listing, which
@@ -156,4 +156,93 @@ export function describeBackup(i: BackupChipInput): BackupChipView {
     return { state: 'first', text: `First backup ${when}`, title: 'Scheduled; nothing taken yet.' };
   }
   return { state: 'none', text: 'No backups', title: 'Not scheduled.' };
+}
+
+const LEVEL_WORDS = ['Not backed up', 'Same disk only', 'Second disk', 'Another device'];
+
+// protectionWord is how far a destination protects, in words. The word for
+// "Off-site" is deliberately missing: no destination this version can write to
+// reaches it, so a level the daemon should never send reads as the highest
+// word that is true.
+export function protectionWord(level: number): string {
+  return LEVEL_WORDS[Math.min(Math.max(Math.trunc(level) || 0, 0), LEVEL_WORDS.length - 1)];
+}
+
+// inScope is what the page counts: what exists and can be backed up. A deleted
+// service's backups are kept but are not "a thing that needs backing up", and
+// a VM cannot be backed up in this version.
+const inScope = (s: BackupSubject) => !s.deleted && s.backupable;
+
+export interface BackupStatus {
+  total: number;
+  backedUp: number;
+  failing: number;
+  stale: number;
+  never: number;
+  // How far the best backup is from being lost with this machine, in words;
+  // empty while nothing has been backed up.
+  protection: string;
+  // What to do about it, and the gap that is always there.
+  note: string;
+}
+
+// backupStatus is the facts at the top of the Backups page: how many things
+// are backed up, what is wrong with the rest, and how far the best backup is
+// from being lost with this machine. Null when there is nothing it could back
+// up.
+export function backupStatus(o: BackupOverview): BackupStatus | null {
+  const things = o.subjects.filter(inScope);
+  if (things.length === 0) return null;
+  const count = (f: (s: BackupSubject) => boolean) => things.filter(f).length;
+  const backedUp = count(s => s.health === 'ok');
+
+  let best: BackupDestination | undefined;
+  for (const s of things) {
+    const d = s.last_good && o.destinations.find(x => x.name === s.last_good!.destination);
+    if (d && (!best || d.level > best.level)) best = d;
+  }
+  const protection = best ? (best.level <= 1 ? 'Same disk only' : `${protectionWord(best.level)} (${best.name})`) : '';
+  const offsite = 'Nothing is off-site yet.';
+  const note =
+    best && best.level <= 1 && backedUp === things.length
+      ? `All of it is on the same disk as your VMs. Add a second disk or a NAS to survive a dead disk. ${offsite}`
+      : offsite;
+
+  return {
+    total: things.length,
+    backedUp,
+    failing: count(s => s.health === 'failing' || s.health === 'at_risk'),
+    stale: count(s => s.health === 'stale'),
+    never: count(s => s.health === 'none'),
+    protection,
+    note,
+  };
+}
+
+export type NeedKind = 'failing' | 'stale' | 'none' | 'unreachable';
+
+export interface NeedsYouItem {
+  kind: NeedKind;
+  name: string;
+  // The daemon's own words for what is wrong, when it gave any.
+  reason?: string;
+}
+
+// needsYou is what the page puts at the top and the sidebar counts: backups
+// that are failing or out of date, things nobody has scheduled, and
+// destinations that cannot be reached. Worst first.
+export function needsYou(o: BackupOverview): NeedsYouItem[] {
+  const things = o.subjects.filter(inScope);
+  const of = (kind: NeedKind, f: (s: BackupSubject) => boolean, reason?: (s: BackupSubject) => string | undefined) =>
+    things.filter(f).map(s => ({ kind, name: s.name, reason: reason?.(s) || undefined }));
+  return [
+    ...of(
+      'failing',
+      s => s.health === 'failing' || s.health === 'at_risk',
+      s => s.last_error,
+    ),
+    ...of('stale', s => s.health === 'stale'),
+    ...of('none', s => s.health === 'none' && !s.policy),
+    ...o.destinations.filter(d => d.problem).map(d => ({ kind: 'unreachable' as const, name: d.name, reason: d.problem })),
+  ];
 }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { describeBackup, type BackupChipInput } from './backups';
+import { backupStatus, describeBackup, needsYou, protectionWord, type BackupChipInput } from './backups';
+import { dest, overview, subject } from './test/backupFixtures';
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 const ago = (seconds: number) => Math.floor(NOW / 1000) - seconds;
@@ -119,5 +120,121 @@ describe('describeBackup', () => {
     expect(d.title).toContain('not mounted: /mnt/nas');
     expect(d.title).not.toContain('second line');
     expect(d.title).toMatch(/Last good/);
+  });
+});
+
+describe('backupStatus', () => {
+  const onNas = (name: string) => subject(name, { last_good: { ...subject(name).last_good!, destination: 'nas' } });
+  const both = [dest('this-disk', 1), dest('nas', 3)];
+  const bare = (name: string) => subject(name, { health: 'none', last_ok_unix: 0, last_good: null });
+
+  it('everything fine, all on the same disk: says so and what would help', () => {
+    expect(backupStatus(overview([subject('db'), subject('shop')]))).toEqual({
+      total: 2,
+      backedUp: 2,
+      failing: 0,
+      stale: 0,
+      never: 0,
+      protection: 'Same disk only',
+      note: 'All of it is on the same disk as your VMs. Add a second disk or a NAS to survive a dead disk. Nothing is off-site yet.',
+    });
+  });
+
+  it('everything fine with a NAS: names the best protection and the destination', () => {
+    expect(backupStatus(overview([subject('db'), onNas('shop')], both))).toMatchObject({
+      backedUp: 2,
+      protection: 'Another device (nas)',
+      note: 'Nothing is off-site yet.',
+    });
+  });
+
+  it('mixed: each kind of trouble is counted on its own', () => {
+    const o = overview(
+      [
+        subject('a'),
+        subject('b'),
+        onNas('c'),
+        subject('d', { health: 'at_risk', failures: 3 }),
+        subject('e', { health: 'stale' }),
+        bare('f'),
+        bare('g'),
+      ],
+      both,
+    );
+    expect(backupStatus(o)).toMatchObject({ total: 7, backedUp: 3, failing: 1, stale: 1, never: 2, protection: 'Another device (nas)' });
+  });
+
+  it('does not advise a second disk while something is still failing', () => {
+    const o = overview([subject('a'), subject('b', { health: 'failing', failures: 1 })]);
+    expect(backupStatus(o)?.note).toBe('Nothing is off-site yet.');
+  });
+
+  it('counts only what can be backed up and still exists', () => {
+    const o = overview([
+      subject('db'),
+      subject('gone', { deleted: true, health: 'ok' }),
+      subject('vm', { kind: 'vm', backupable: false, health: 'none', last_ok_unix: 0, last_good: null }),
+    ]);
+    expect(backupStatus(o)).toMatchObject({ total: 1, backedUp: 1, never: 0 });
+  });
+
+  it('says nothing when there is nothing it could back up', () => {
+    expect(backupStatus(overview([]))).toBeNull();
+    expect(backupStatus(overview([subject('vm', { kind: 'vm', backupable: false })]))).toBeNull();
+  });
+
+  it('with nothing backed up yet there is no protection to name', () => {
+    expect(backupStatus(overview([bare('db')]))?.protection).toBe('');
+  });
+});
+
+describe('protectionWord', () => {
+  it.each([
+    [0, 'Not backed up'],
+    [1, 'Same disk only'],
+    [2, 'Second disk'],
+    [3, 'Another device'],
+  ])('level %i is %s', (level, word) => expect(protectionWord(level)).toBe(word));
+
+  it('never says Off-site: no destination Phase A can write to reaches it', () => {
+    expect(protectionWord(4)).not.toMatch(/off-site/i);
+    const st = backupStatus(
+      overview([subject('db', { last_good: { ...subject('db').last_good!, destination: 'far' } })], [dest('far', 4)]),
+    );
+    expect(`${st?.protection} ${st?.note}`.replace('Nothing is off-site yet.', '')).not.toMatch(/off-site/i);
+  });
+});
+
+describe('needsYou', () => {
+  it('lists failing, out of date, unscheduled and unreachable, worst first, and nothing else', () => {
+    const o = overview(
+      [
+        subject('fine'),
+        subject('old', { health: 'stale' }),
+        subject('bad', { health: 'at_risk', failures: 3, last_error: 'Not mounted' }),
+        subject('bare', { health: 'none', last_ok_unix: 0, last_good: null, policy: null }),
+        subject('soon', {
+          health: 'none',
+          last_ok_unix: 0,
+          last_good: null,
+          policy: {
+            subject: 'service/soon',
+            enabled: true,
+            when: { every: 'day', at: '04:00' },
+            destination: 'this-disk',
+            keep: { daily: 7, weekly: 4, monthly: 3 },
+            paused: false,
+            sentence: '',
+          },
+        }),
+        subject('gone', { deleted: true, health: 'failing' }),
+      ],
+      [dest('this-disk', 1), dest('nas', 3, { problem: 'Not mounted' })],
+    );
+    expect(needsYou(o).map(n => `${n.kind}:${n.name}`)).toEqual(['failing:bad', 'stale:old', 'none:bare', 'unreachable:nas']);
+  });
+
+  it('is empty when everything is fine', () => {
+    expect(needsYou(overview([subject('db')]))).toEqual([]);
   });
 });
