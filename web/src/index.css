@@ -620,6 +620,68 @@ textarea.nd-input {
   outline-offset: 1px;
 }
 
+/* A button that opens a short list of actions. */
+.nd-menu {
+  position: relative;
+  display: inline-block;
+}
+.nd-menu-caret {
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+}
+.nd-menu-list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  min-width: 100%;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--nd-surface);
+  border: 1px solid var(--nd-line);
+  border-radius: var(--nd-radius-md);
+  box-shadow: var(--nd-shadow-lg);
+}
+.nd-menu-list[data-align='start'] {
+  left: 0;
+}
+.nd-menu-list[data-align='end'] {
+  right: 0;
+}
+.nd-menu-item {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--nd-radius-sm);
+  background: transparent;
+  color: var(--nd-text);
+  font: inherit;
+  font-size: var(--nd-text-base);
+  text-align: left;
+  cursor: pointer;
+}
+.nd-menu-item:hover:not(:disabled),
+.nd-menu-item:focus-visible {
+  background: var(--nd-surface-2);
+}
+.nd-menu-item:focus-visible {
+  outline: 2px solid var(--nd-focus);
+  outline-offset: -2px;
+}
+.nd-menu-item:disabled {
+  color: var(--nd-muted);
+  cursor: not-allowed;
+}
+.nd-menu-item[data-tone='danger'] {
+  color: var(--nd-danger);
+}
+
 /* Settings: a section list beside the open section; on a phone the list
    becomes a scrolling row above it. */
 .nd-settings {

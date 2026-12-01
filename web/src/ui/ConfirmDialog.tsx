@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
 import { Button } from './Button';
+import { Input } from './Field';
 import { Dialog, DialogActions, DialogBody } from './Dialog';
 
 export interface ConfirmOptions {
@@ -9,6 +10,9 @@ export interface ConfirmOptions {
   confirmLabel: string;
   cancelLabel?: string;
   tone?: 'danger' | 'primary';
+  // confirmText is a word the person must type exactly before the action is
+  // enabled, for what cannot be undone and takes more than a click to regret.
+  confirmText?: string;
 }
 
 interface ConfirmDialogProps extends ConfirmOptions {
@@ -17,26 +21,72 @@ interface ConfirmDialogProps extends ConfirmOptions {
 }
 
 // ConfirmDialog asks before an action. A destructive one opens with focus on
-// Cancel, so a reflexive Enter does not delete anything.
+// Cancel, so a reflexive Enter does not delete anything; one that wants a
+// typed word opens in that field instead, where Enter does nothing until the
+// word is right.
 export function ConfirmDialog({
   title,
   body,
   confirmLabel,
   cancelLabel = 'Cancel',
   tone = 'danger',
+  confirmText,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const cancel = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
+  const typed = useRef<HTMLInputElement>(null);
+  const fieldId = useId();
+  const [word, setWord] = useState('');
+  const ready = confirmText === undefined || word === confirmText;
+  const initialFocus = confirmText !== undefined ? typed : tone === 'danger' ? cancel : confirm;
   return (
-    <Dialog title={title} onClose={onCancel} initialFocus={tone === 'danger' ? cancel : confirm} width={460}>
-      {body && <DialogBody>{body}</DialogBody>}
+    <Dialog
+      title={title}
+      onClose={onCancel}
+      initialFocus={initialFocus}
+      width={460}
+      onSubmit={
+        confirmText === undefined
+          ? undefined
+          : e => {
+              e.preventDefault();
+              onConfirm();
+            }
+      }
+    >
+      {(body || confirmText !== undefined) && (
+        <DialogBody>
+          {body}
+          {confirmText !== undefined && (
+            <div className="nd-field" style={{ marginTop: 'var(--nd-space-3)' }}>
+              <label className="nd-field-label" htmlFor={fieldId}>
+                Type <strong>{confirmText}</strong> to confirm
+              </label>
+              <Input
+                ref={typed}
+                id={fieldId}
+                value={word}
+                onChange={e => setWord(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
+            </div>
+          )}
+        </DialogBody>
+      )}
       <DialogActions>
         <Button ref={cancel} onClick={onCancel}>
           {cancelLabel}
         </Button>
-        <Button ref={confirm} variant={tone} onClick={onConfirm}>
+        <Button
+          ref={confirm}
+          variant={tone}
+          disabled={!ready}
+          {...(confirmText === undefined ? { onClick: onConfirm } : { type: 'submit' as const })}
+        >
           {confirmLabel}
         </Button>
       </DialogActions>

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { CreateServicePayload, Service, ServiceRecipe } from '../types';
 import { createService } from '../api';
 import { SERVICE_NAME_PATTERN, machineCount, machines, machineSummary, sizeSummary, suggestName } from '../services';
+import { ChoiceList } from '../ui/ChoiceList';
 import { ServiceGlyph } from '../ui/ServiceGlyph';
 
 interface ServiceCreateDrawerProps {
@@ -153,33 +154,13 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
             )}
           </div>
 
-          <fieldset style={{ border: 'none', margin: 0, padding: 0 }}>
-            <legend style={{ ...label, padding: 0 }}>Size</legend>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {recipe.sizes.map(s => {
-                const on = s.id === size;
-                return (
-                  <label
-                    key={s.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      cursor: 'pointer',
-                      border: `1px solid ${on ? 'var(--nd-accent)' : 'var(--nd-line)'}`,
-                      background: on ? 'var(--nd-accent-soft)' : 'var(--nd-surface)',
-                    }}
-                  >
-                    <input type="radio" name="size" value={s.id} checked={on} onChange={() => setSize(s.id)} />
-                    <span style={{ fontWeight: 550, fontSize: 14, minWidth: 64 }}>{s.label}</span>
-                    <span style={{ fontFamily: 'var(--nd-font-mono)', fontSize: 12, color: 'var(--nd-text-2)' }}>{sizeSummary(s)}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
+          <ChoiceList
+            legend="Size"
+            columns={1}
+            value={size}
+            onChange={setSize}
+            choices={recipe.sizes.map(s => ({ value: s.id, title: s.label, aside: sizeSummary(s) }))}
+          />
 
           {settings.map(p => (
             <div key={p.id}>

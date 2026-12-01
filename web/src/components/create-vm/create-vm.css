@@ -432,6 +432,9 @@ textarea.cv-mono {
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 10px;
 }
+.cv-choices[data-columns='1'] {
+  grid-template-columns: 1fr;
+}
 .cv-choice {
   position: relative;
   display: flex;
@@ -479,6 +482,18 @@ textarea.cv-mono {
 .cv-choice[data-selected='true'] .cv-choice-dot {
   border: 4.5px solid var(--nd-accent);
 }
+.cv-choice-body {
+  min-width: 0;
+}
+.cv-choice-aside {
+  margin-left: auto;
+  align-self: center;
+  font-family: var(--nd-font-mono);
+  font-size: var(--nd-text-xs);
+  color: var(--nd-text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 .cv-choice-title {
   display: block;
   font-size: var(--nd-text-base);
@@ -500,6 +515,11 @@ textarea.cv-mono {
   font-size: var(--nd-text-xs);
   font-weight: 600;
   vertical-align: 1px;
+}
+.cv-choice-tag[data-tone='neutral'] {
+  background: var(--nd-surface-2);
+  color: var(--nd-text-2);
+  box-shadow: inset 0 0 0 1px var(--nd-line);
 }
 
 /* The VLAN tag disclosure under the bridge choice */
