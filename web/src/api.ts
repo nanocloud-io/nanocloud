@@ -88,6 +88,9 @@ import {
   mockRemoveDestination,
   mockPreviewPolicy,
   mockSetPolicy,
+  mockBackUpNow,
+  mockPausePolicy,
+  mockCancelJob,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -772,6 +775,33 @@ export async function setBackupPolicy(kind: 'service' | 'vm', name: string, poli
     return mockSetPolicy(kind, name, policy);
   }
   return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy`, jsonInit('PUT', policy));
+}
+
+// backUpNow queues a backup of one subject and answers with the job.
+export async function backUpNow(kind: 'service' | 'vm', name: string): Promise<{ job: string }> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackUpNow(kind, name);
+  }
+  return apiFetch<{ job: string }>(`/backups/${kind}/${encodeURIComponent(name)}`, { method: 'POST' });
+}
+
+// pauseBackupPolicy pauses or resumes a schedule without touching the rest of it.
+export async function pauseBackupPolicy(kind: 'service' | 'vm', name: string, paused: boolean): Promise<BackupPolicy> {
+  if (IS_MOCK) {
+    await delay();
+    return mockPausePolicy(kind, name, paused);
+  }
+  return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy/pause`, jsonInit('POST', { paused }));
+}
+
+// cancelBackupJob stops a queued or running job; no backup that exists is touched.
+export async function cancelBackupJob(id: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockCancelJob(id);
+  }
+  await apiFetch<void>(`/backups/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function listServices(): Promise<Service[]> {

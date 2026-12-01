@@ -6,7 +6,8 @@ import { ServiceCreateDrawer } from './ServiceCreateDrawer';
 import { ServiceDetail } from './ServiceDetail';
 import { ServicesView } from './ServicesView';
 import { MOCK_SERVICE_CATALOG } from '../mock';
-import type { NanoEvent, Service } from '../types';
+import type { BackupOverview, NanoEvent, Service } from '../types';
+import { dest, overview as backupOverview, subject as backupSubject } from '../test/backupFixtures';
 import { CapabilitiesContext, VZ_CAPABILITIES, type Capabilities } from '../capabilities';
 
 vi.mock('../api', () => ({
@@ -19,6 +20,12 @@ vi.mock('../api', () => ({
   })),
   stopVM: vi.fn(),
   startVM: vi.fn(),
+  fetchBackupsOf: vi.fn().mockResolvedValue({ backups: [], truncated: false, unreachable: [], replace: 'swap', undo: null }),
+  backUpNow: vi.fn(),
+  pauseBackupPolicy: vi.fn(),
+  cancelBackupJob: vi.fn(),
+  previewBackupPolicy: vi.fn(),
+  setBackupPolicy: vi.fn(),
 }));
 
 import { createService, getServiceLog } from '../api';
@@ -509,5 +516,59 @@ describe('clusters', () => {
     render(<ServicesView catalog={[cluster]} services={[]} hostname="h" onLaunch={vi.fn()} onOpen={vi.fn()} />);
     expect(screen.getByText('3 VMs · from 2 vCPU · 2 GB each')).toBeInTheDocument();
     expect(screen.getByText('1 control plane + 2 workers, by default')).toBeInTheDocument();
+  });
+});
+
+describe('backups on a service', () => {
+  const withBackups = (over = {}): BackupOverview => backupOverview([backupSubject('pg-dev', over)], [dest('this-disk', 1)]);
+
+  function detailWith(backups: BackupOverview | null) {
+    render(
+      <ServiceDetail
+        svc={service()}
+        busy={false}
+        hostname="mac-studio"
+        localViewer
+        backups={backups}
+        onBack={vi.fn()}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenVM={vi.fn()}
+        onShare={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+  }
+
+  it('has a Backups tab between Access and Activity, for a service that can be backed up', () => {
+    detailWith(withBackups());
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Overview', 'Access', 'Backups', 'Activity']);
+  });
+
+  it('has none for a service that cannot be backed up, or while backups are unknown', () => {
+    detailWith(withBackups({ backupable: false }));
+    expect(screen.queryByRole('tab', { name: 'Backups' })).toBeNull();
+    cleanup();
+    detailWith(null);
+    expect(screen.queryByRole('tab', { name: 'Backups' })).toBeNull();
+  });
+
+  it('opens the tab to the last backup and the list', async () => {
+    detailWith(withBackups());
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Backups' }));
+    expect(await screen.findByRole('region', { name: 'Last backup' })).toBeInTheDocument();
+  });
+
+  it('a service card carries its backup line, and one that cannot be backed up has none', () => {
+    const view = (b: BackupOverview) => (
+      <ServicesView catalog={MOCK_SERVICE_CATALOG} services={[service()]} hostname="h" onLaunch={vi.fn()} onOpen={vi.fn()} backups={b} />
+    );
+    const { unmount } = render(view(withBackups()));
+    expect(screen.getByText(/^Backed up/)).toBeInTheDocument();
+    unmount();
+    render(view(withBackups({ backupable: false })));
+    expect(screen.queryByText(/^Backed up/)).toBeNull();
+    expect(screen.queryByText('No backups')).toBeNull();
   });
 });

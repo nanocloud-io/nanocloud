@@ -130,3 +130,12 @@ export function mockPreviewPolicy(_when: BackupWhen, _keep: BackupKeep): BackupP
 export function mockSetPolicy(_kind: string, _name: string, _policy: BackupPolicyBody): BackupPolicy {
   throw new Error('mock only');
 }
+export function mockBackUpNow(_kind: string, _name: string): { job: string } {
+  throw new Error('mock only');
+}
+export function mockPausePolicy(_kind: string, _name: string, _paused: boolean): BackupPolicy {
+  throw new Error('mock only');
+}
+export function mockCancelJob(_id: string): void {
+  throw new Error('mock only');
+}

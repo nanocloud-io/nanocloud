@@ -1,4 +1,4 @@
-import type { BackupDestination, BackupOverview, BackupSubject } from '../types';
+import type { BackupDestination, BackupItem, BackupOverview, BackupSubject } from '../types';
 
 const NOW = 1_796_000_000;
 
@@ -55,5 +55,21 @@ export function overview(subjects: BackupSubject[], destinations: BackupDestinat
     jobs: [],
     counts: { none: 0, ok: 0, stale: 0, failing: 0, at_risk: 0 },
     deleted_use: [],
+  };
+}
+
+export function item(id: string, over: Partial<BackupItem> = {}): BackupItem {
+  return {
+    id,
+    destination: 'this-disk',
+    trusted: true,
+    good: true,
+    started_unix: NOW - 3600,
+    finished_unix: NOW - 3500,
+    trigger: 'schedule',
+    bytes: 2_200_000,
+    counts: { tables: 14, rows_estimate: 1_200_000 },
+    verify: { format: 1, result: 'verified', verified_unix: NOW, duration_ms: 1000 },
+    ...over,
   };
 }

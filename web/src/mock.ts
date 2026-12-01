@@ -1540,6 +1540,8 @@ function mockBackupItems(name: string, count: number, now: number, dests: string
       trigger: i % 29 === 3 ? 'manual' : i % 31 === 7 ? 'before-restore' : 'schedule',
       bytes: Math.round(2.1 * 1024 ** 2 + i * 1024),
       counts: { tables: 14, rows_estimate: 1_200_000 + i * 500 },
+      includes: 'The app database: its tables, data, indexes, functions and triggers.',
+      excludes: 'Users and passwords, other databases on this server, server settings and anything else on the machine.',
       verify: {
         format: 1,
         result: verify,
@@ -1566,10 +1568,32 @@ const MOCK_SUBJECT_BASE = {
 
 // Schedules saved in the mock, by "kind/name", laid over the fixed subjects.
 const mockPolicies = new Map<string, BackupPolicy>();
+const mockRunning = new Set<string>();
 
 export function mockBackupOverview(): BackupOverview {
   const all = mockFullBackupOverview();
-  for (const s of all.subjects) s.policy = mockPolicies.get(`${s.kind}/${s.name}`) ?? s.policy;
+  for (const s of all.subjects) {
+    const key = `${s.kind}/${s.name}`;
+    s.policy = mockPolicies.get(key) ?? s.policy;
+    // A backup asked for now shows as running for a few seconds.
+    if (mockRunning.has(key)) {
+      s.busy = true;
+      s.job = {
+        id: 'j-mock',
+        kind: s.kind,
+        action: 'backup',
+        subject: s.name,
+        trigger: 'manual',
+        state: 'running',
+        steps: ['dump', 'upload', 'sign', 'commit', 'verify'],
+        step: 'dump',
+        bytes: 0.4 * 1024 ** 3,
+        attempt: 1,
+        queued_unix: Math.floor(Date.now() / 1000) - 5,
+        started_unix: Math.floor(Date.now() / 1000) - 5,
+      };
+    }
+  }
   // ?backups=empty or ?backups=good shows the page before anything is set up,
   // and with everything fine on one disk; the default is every state at once.
   const variant = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('backups');
@@ -1897,4 +1921,24 @@ export function mockSetPolicy(kind: string, name: string, policy: BackupPolicyBo
   const saved: BackupPolicy = { subject: `${kind}/${name}`, ...policy, sentence: mockSentence(policy.when, policy.keep) };
   mockPolicies.set(`${kind}/${name}`, saved);
   return saved;
+}
+
+export function mockBackUpNow(kind: string, name: string): { job: string } {
+  const key = `${kind}/${name}`;
+  mockRunning.add(key);
+  setTimeout(() => mockRunning.delete(key), 5000);
+  return { job: 'j-mock' };
+}
+
+export function mockPausePolicy(kind: string, name: string, paused: boolean): BackupPolicy {
+  const key = `${kind}/${name}`;
+  const policy = mockPolicies.get(key) ?? mockFullBackupOverview().subjects.find(s => `${s.kind}/${s.name}` === key)?.policy;
+  if (!policy) throw new Error('that subject has no schedule');
+  const next = { ...policy, paused };
+  mockPolicies.set(key, next);
+  return next;
+}
+
+export function mockCancelJob(_id: string): void {
+  mockRunning.clear();
 }

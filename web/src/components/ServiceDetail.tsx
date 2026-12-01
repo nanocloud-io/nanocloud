@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { NanoEvent, Service, ServiceEndpoint, ServiceMember } from '../types';
+import type { BackupOverview, NanoEvent, Service, ServiceEndpoint, ServiceMember } from '../types';
 import { serviceFileURL } from '../api';
 import { useCapabilities } from '../capabilities';
 import { building, buildProgress, memberDoing, memberOutcome, serviceRail, sizeSummary, type MemberTone } from '../services';
@@ -7,6 +7,7 @@ import { BootRail } from '../ui/BootRail';
 import { CopyField } from '../ui/CopyField';
 import { ServiceBadge } from '../ui/ServiceBadge';
 import { ServiceGlyph } from '../ui/ServiceGlyph';
+import { ServiceBackups } from './backups/ServiceBackups';
 import { ClusterNodes, ClusterSummary, ClusterWorkloads, useCluster } from './ClusterViews';
 import { AlertBanner, MonitoringOverview, useMonitoring } from './MonitoringViews';
 import { RestartVM } from './RestartVM';
@@ -33,6 +34,10 @@ interface ServiceDetailProps {
   onRemoveWorker?: (vm: string) => void;
   onPublish?: (nodePort: number, label: string, scheme?: string) => void;
   onUnpublish?: (nodePort: number) => void;
+  // How its backups stand, for a service that can be backed up; the Backups
+  // tab is there only then.
+  backups?: BackupOverview | null;
+  onBackupsChanged?: () => void;
 }
 
 const card: React.CSSProperties = {
@@ -161,13 +166,14 @@ function Addresses({
   );
 }
 
-type Tab = 'overview' | 'nodes' | 'workloads' | 'access' | 'activity';
+type Tab = 'overview' | 'nodes' | 'workloads' | 'access' | 'backups' | 'activity';
 
-const TABS: { id: Tab; label: string; kube?: boolean }[] = [
+const TABS: { id: Tab; label: string; kube?: boolean; backup?: boolean }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'nodes', label: 'Nodes', kube: true },
   { id: 'workloads', label: 'Workloads', kube: true },
   { id: 'access', label: 'Access' },
+  { id: 'backups', label: 'Backups', backup: true },
   { id: 'activity', label: 'Activity' },
 ];
 
@@ -241,10 +247,13 @@ export function ServiceDetail({
   onRemoveWorker = noop,
   onPublish = noop,
   onUnpublish = noop,
+  backups = null,
+  onBackupsChanged = noop,
 }: ServiceDetailProps) {
   const [tab, setTab] = useState<Tab>('overview');
   const kube = svc.console === 'kubernetes';
-  const tabs = TABS.filter(t => kube || !t.kube);
+  const backupSubject = backups?.subjects.find(b => b.kind === 'service' && b.name === svc.name && b.backupable);
+  const tabs = TABS.filter(t => (kube || !t.kube) && (backupSubject || !t.backup));
   // The cluster can be read once the control plane has come up, and not
   // while the service is stopped.
   const clusterUp = kube && (svc.state === 'ready' || !!svc.ready_at_unix) && svc.state !== 'stopped' && svc.state !== 'missing';
@@ -682,6 +691,10 @@ export function ServiceDetail({
               </div>
             </section>
           </div>
+        )}
+
+        {tab === 'backups' && backupSubject && backups && (
+          <ServiceBackups subject={backupSubject} overview={backups} onChanged={onBackupsChanged} />
         )}
 
         {tab === 'activity' && (

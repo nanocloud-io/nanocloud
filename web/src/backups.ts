@@ -29,7 +29,7 @@ export interface BackupChipView {
 
 const SAME_DISK = 'Protects against mistakes, not a dead disk.';
 
-const STEP_WORDS: Record<string, string> = {
+export const STEP_WORDS: Record<string, string> = {
   fetch: 'fetching the backup',
   before: 'taking a backup of what is there now',
   restore: 'restoring',
@@ -299,4 +299,46 @@ export const DESTINATION_NAME_PATTERN = /^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$/;
 // allow in a systemd drop-in. null for any other failure.
 export function sandboxPath(message: string): string | null {
   return /ReadWritePaths=(\S+)/.exec(message)?.[1] ?? null;
+}
+
+// keptAs is why a backup exists: who asked for it. The daemon does not say
+// which retention slot keeps an old one, so this is the trigger, in words.
+export function keptAs(trigger: string | undefined): string {
+  switch (trigger) {
+    case 'schedule':
+      return 'Scheduled';
+    case 'manual':
+      return 'Manual';
+    case 'before-restore':
+      return 'Before restore';
+    default:
+      return trigger ? capital(trigger.replace(/-/g, ' ')) : '—';
+  }
+}
+
+// roughCount is a row count the way a person says it, for what is an estimate.
+export function roughCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)} k`;
+  return String(n);
+}
+
+// checkWords is what a backup's test restore found, in one or two words.
+export function checkWords(b: { trusted: boolean; verify?: { result: BackupVerifyResult } }): string {
+  if (!b.trusted) return 'Not trusted';
+  switch (b.verify?.result) {
+    case 'verified':
+      return 'Verified';
+    case 'not_verified':
+      return 'Not verified';
+    case 'failed':
+      return 'Check failed';
+    default:
+      return '—';
+  }
+}
+
+// stepSentence is what a job is doing now, as a short capitalised line.
+export function stepSentence(step: string): string {
+  return capital(STEP_WORDS[step] ?? step);
 }

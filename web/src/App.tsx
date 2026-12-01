@@ -567,6 +567,7 @@ export default function App() {
                 hostname={hostname}
                 onLaunch={setLaunchRecipe}
                 onOpen={openService}
+                backups={backups}
               />
             </ErrorBoundary>
           )}
@@ -595,6 +596,8 @@ export default function App() {
                 onPublish={(port, label, scheme) =>
                   serviceAction(selectedSvc.name, `publish ${label} of`, n => publishNodePort(n, port, label, scheme).then(() => undefined))
                 }
+                backups={backups}
+                onBackupsChanged={refreshBackups}
                 onUnpublish={port =>
                   serviceAction(selectedSvc.name, `unpublish port ${port} of`, n => unpublishNodePort(n, port).then(() => undefined))
                 }
