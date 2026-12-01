@@ -39,7 +39,9 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupProposal,
   BackupRestoreStarted,
+  ServiceDeleteResult,
   BackupTestResult,
   BackupKeep,
   BackupWhen,
@@ -95,6 +97,8 @@ import {
   mockRestore,
   mockUndoRestore,
   mockDropCopy,
+  mockBackupProposal,
+  mockForgetService,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -781,6 +785,16 @@ export async function setBackupPolicy(kind: 'service' | 'vm', name: string, poli
   return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy`, jsonInit('PUT', policy));
 }
 
+// fetchBackupProposal is what the launch form shows for a recipe: whether it
+// can be backed up at all, and the schedule to start with.
+export async function fetchBackupProposal(recipe: string): Promise<BackupProposal> {
+  if (IS_MOCK) {
+    await delay(150);
+    return mockBackupProposal(recipe);
+  }
+  return apiFetch<BackupProposal>(`/backups/proposal?recipe=${encodeURIComponent(recipe)}`);
+}
+
 // backUpNow queues a backup of one subject and answers with the job.
 export async function backUpNow(kind: 'service' | 'vm', name: string): Promise<{ job: string }> {
   if (IS_MOCK) {
@@ -855,13 +869,20 @@ export async function createService(payload: CreateServicePayload): Promise<Serv
   return apiFetch<Service>('/services', jsonInit('POST', payload));
 }
 
-export async function deleteService(name: string): Promise<void> {
+// deleteService removes a service and its VMs. Its backups stay where they are
+// unless deleteBackups is set, which needs the service's name as confirm.
+export async function deleteService(name: string, opts?: { deleteBackups: boolean; confirm: string }): Promise<ServiceDeleteResult | void> {
   if (IS_MOCK) {
     await delay(600);
     applyMockServiceChange('delete', { name });
+    return mockForgetService(name, !!opts?.deleteBackups);
+  }
+  const path = `/services/${encodeURIComponent(name)}`;
+  if (!opts?.deleteBackups) {
+    await apiFetch<void>(path, { method: 'DELETE' });
     return;
   }
-  await apiFetch<void>(`/services/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  return apiFetch<ServiceDeleteResult>(path, jsonInit('DELETE', { delete_backups: true, confirm: opts.confirm }));
 }
 
 export async function startService(name: string): Promise<void> {

@@ -38,7 +38,9 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupProposal,
   BackupRestoreStarted,
+  ServiceDeleteResult,
   BackupUndo,
   BackupKeep,
   BackupWhen,
@@ -1360,6 +1362,15 @@ export function applyMockServiceChange(
     };
     svc.endpoints = mockEndpoints(svc);
     MOCK_SERVICES.push(svc);
+    // The schedule the launch form sent along is saved with the service.
+    const wanted = args.payload?.backup;
+    if (wanted?.enabled) {
+      try {
+        mockSetPolicy('service', args.name, wanted);
+      } catch (e) {
+        return { ...svc, backup_error: e instanceof Error ? e.message : String(e) };
+      }
+    }
     return { ...svc };
   }
   if (i < 0) throw new Error(`there is no service named "${args.name}"`);
@@ -1571,6 +1582,8 @@ const MOCK_SUBJECT_BASE = {
 // Schedules saved in the mock, by "kind/name", laid over the fixed subjects.
 const mockPolicies = new Map<string, BackupPolicy>();
 const mockRunning = new Set<string>();
+// Services deleted in this visit: whether their backups were kept or deleted too.
+const mockForgotten = new Map<string, 'kept' | 'backups'>();
 
 // A restore in the mock moves a step every 1.5 s and then settles: a replace
 // leaves something to undo, a copy leaves a database to drop, an undo clears.
@@ -1609,6 +1622,38 @@ function settleRestores(): void {
 export function mockBackupOverview(): BackupOverview {
   settleRestores();
   const all = mockFullBackupOverview();
+  // A database launched in this visit is a thing to back up like any other.
+  for (const svc of MOCK_SERVICES) {
+    if (['postgres', 'mysql'].includes(svc.recipe) && !all.subjects.some(s => s.kind === 'service' && s.name === svc.name)) {
+      all.subjects.push({
+        kind: 'service',
+        name: svc.name,
+        policy: null,
+        health: 'none',
+        last_ok_unix: 0,
+        last_ok_id: '',
+        last_run_unix: 0,
+        last_failed_unix: 0,
+        last_error: '',
+        failures: 0,
+        last_good: null,
+        held: {},
+        busy: false,
+        job: null,
+        recipe: svc.recipe,
+        backupable: true,
+        deleted: false,
+      });
+    }
+  }
+  all.subjects = all.subjects.filter(s => !(mockForgotten.get(`${s.kind}/${s.name}`) === 'backups'));
+  for (const s of all.subjects) {
+    if (mockForgotten.get(`${s.kind}/${s.name}`) === 'kept') {
+      s.deleted = true;
+      s.backupable = false;
+      s.reason = 'It no longer exists. Its backups are kept.';
+    }
+  }
   for (const s of all.subjects) {
     const key = `${s.kind}/${s.name}`;
     s.policy = mockPolicies.get(key) ?? s.policy;
@@ -2035,4 +2080,40 @@ export function mockUndoRestore(name: string): { job: string } {
 export function mockDropCopy(name: string, db: string): void {
   if (!/^[A-Za-z0-9_]+_restored_\d{4}_[0-9a-f]{12}$/.test(db)) throw new Error('that is not the name of a copy a restore made');
   if (!mockCopies.delete(`service/${name}/${db}`)) throw new Error('there is no such copy');
+}
+
+// mockBackupProposal says what the daemon would offer for a recipe.
+export function mockBackupProposal(recipe: string): BackupProposal {
+  if (!['postgres', 'mysql'].includes(recipe)) return { recipe, offered: false };
+  const keep = { daily: 7, weekly: 4, monthly: 3 };
+  const when: BackupWhen = { every: 'day', at: '04:00' };
+  const first = new Date();
+  first.setHours(4, 0, 0, 0);
+  if (first <= new Date()) first.setDate(first.getDate() + 1);
+  return {
+    recipe,
+    offered: true,
+    enabled: true,
+    when,
+    keep,
+    destination: 'this-disk',
+    destination_label: 'This disk',
+    level: 1,
+    level_word: 'Same disk only',
+    usable: true,
+    sentence: mockSentence(when, keep),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    first_run: first.toISOString(),
+    first_run_unix: Math.floor(first.getTime() / 1000),
+  };
+}
+
+// mockForgetService is what deleting a service does to its backups: they stay
+// (and show as deleted) unless they were asked to go too.
+export function mockForgetService(name: string, deleteBackups: boolean): ServiceDeleteResult {
+  const key = `service/${name}`;
+  const count = deleteBackups ? mockBackupsOf('service', name).backups.length : 0;
+  mockPolicies.delete(key);
+  mockForgotten.set(key, deleteBackups ? 'backups' : 'kept');
+  return deleteBackups ? { deleted_backups: count } : {};
 }

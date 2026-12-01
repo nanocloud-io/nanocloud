@@ -32,7 +32,9 @@ import type {
   BackupPolicy,
   BackupPolicyBody,
   BackupPreview,
+  BackupProposal,
   BackupRestoreStarted,
+  ServiceDeleteResult,
   BackupTestResult,
   BackupKeep,
   BackupWhen,
@@ -147,5 +149,11 @@ export function mockUndoRestore(_name: string): { job: string } {
   throw new Error('mock only');
 }
 export function mockDropCopy(_name: string, _db: string): void {
+  throw new Error('mock only');
+}
+export function mockBackupProposal(_recipe: string): BackupProposal {
+  throw new Error('mock only');
+}
+export function mockForgetService(_name: string, _deleteBackups: boolean): ServiceDeleteResult {
   throw new Error('mock only');
 }

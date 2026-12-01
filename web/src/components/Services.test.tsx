@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CopyField } from '../ui/CopyField';
 import { ServiceCreateDrawer } from './ServiceCreateDrawer';
 import { ServiceDetail } from './ServiceDetail';
 import { ServicesView } from './ServicesView';
 import { MOCK_SERVICE_CATALOG } from '../mock';
-import type { BackupOverview, NanoEvent, Service } from '../types';
+import type { BackupOverview, BackupProposal, NanoEvent, Service } from '../types';
 import { dest, overview as backupOverview, subject as backupSubject } from '../test/backupFixtures';
 import { CapabilitiesContext, VZ_CAPABILITIES, type Capabilities } from '../capabilities';
 
@@ -20,6 +20,7 @@ vi.mock('../api', () => ({
   })),
   stopVM: vi.fn(),
   startVM: vi.fn(),
+  fetchBackupProposal: vi.fn().mockResolvedValue({ recipe: 'x', offered: false }),
   fetchBackupsOf: vi.fn().mockResolvedValue({ backups: [], truncated: false, unreachable: [], replace: 'swap', undo: null }),
   backUpNow: vi.fn(),
   pauseBackupPolicy: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('../api', () => ({
   setBackupPolicy: vi.fn(),
 }));
 
-import { createService, getServiceLog } from '../api';
+import { createService, fetchBackupProposal, getServiceLog } from '../api';
 
 const postgres = MOCK_SERVICE_CATALOG.find(r => r.id === 'postgres')!;
 
@@ -570,5 +571,107 @@ describe('backups on a service', () => {
     render(view(withBackups({ backupable: false })));
     expect(screen.queryByText(/^Backed up/)).toBeNull();
     expect(screen.queryByText('No backups')).toBeNull();
+  });
+});
+
+describe('ServiceCreateDrawer: backups', () => {
+  const proposal = (over: Partial<BackupProposal> = {}): BackupProposal => ({
+    recipe: 'postgres',
+    offered: true,
+    enabled: true,
+    when: { every: 'day', at: '04:00' },
+    keep: { daily: 7, weekly: 4, monthly: 3 },
+    destination: 'this-disk',
+    destination_label: 'This disk',
+    level: 1,
+    level_word: 'Same disk only',
+    usable: true,
+    sentence: 'Every night at 04:00, keep 7 daily, 4 weekly, 3 monthly',
+    timezone: 'Europe/Bucharest',
+    ...over,
+  });
+  const destinations = [dest('this-disk', 1), dest('usb', 2)];
+
+  async function open(p: BackupProposal | null) {
+    vi.mocked(fetchBackupProposal).mockResolvedValueOnce(p ?? { recipe: 'x', offered: false });
+    vi.mocked(createService).mockResolvedValue(service({ name: 'pg-1' }));
+    const user = userEvent.setup();
+    render(
+      <ServiceCreateDrawer recipe={postgres} taken={new Set()} backupDestinations={destinations} onClose={vi.fn()} onCreated={vi.fn()} />,
+    );
+    return user;
+  }
+
+  it('offers the nightly backup, switched on and named, for a database', async () => {
+    await open(proposal());
+    expect(await screen.findByRole('switch', { name: /Every night at 04:00, keep 7 daily, 4 weekly, 3 monthly/ })).toBeChecked();
+    expect(screen.getByLabelText('Where')).toHaveValue('this-disk');
+    expect(screen.getByText(/Add a folder on another disk later, in Backups/)).toBeInTheDocument();
+    expect(screen.getByText(/test-restored into a scratch copy/)).toBeInTheDocument();
+  });
+
+  it('sends the schedule along with the create', async () => {
+    const user = await open(proposal());
+    await screen.findByRole('switch');
+    await user.click(screen.getByRole('button', { name: 'Launch PostgreSQL' }));
+    expect(createService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        backup: {
+          enabled: true,
+          when: { every: 'day', at: '04:00' },
+          destination: 'this-disk',
+          keep: { daily: 7, weekly: 4, monthly: 3 },
+          paused: false,
+        },
+      }),
+    );
+  });
+
+  it('switched off it sends backup: null, not nothing', async () => {
+    const user = await open(proposal());
+    await user.click(await screen.findByRole('switch'));
+    await user.click(screen.getByRole('button', { name: 'Launch PostgreSQL' }));
+    expect(createService).toHaveBeenCalledWith(expect.objectContaining({ backup: null }));
+  });
+
+  it('a chosen destination is the one sent', async () => {
+    const user = await open(proposal());
+    await screen.findByRole('switch');
+    await user.selectOptions(screen.getByLabelText('Where'), 'usb');
+    await user.click(screen.getByRole('button', { name: 'Launch PostgreSQL' }));
+    expect(createService).toHaveBeenCalledWith(expect.objectContaining({ backup: expect.objectContaining({ destination: 'usb' }) }));
+  });
+
+  it('no section for a service with nothing to dump, and no backup field sent', async () => {
+    const user = await open(null);
+    await user.click(screen.getByRole('button', { name: 'Launch PostgreSQL' }));
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(vi.mocked(createService).mock.calls[0][0]).not.toHaveProperty('backup');
+  });
+
+  it('a destination that cannot be used leaves the switch off, and says why', async () => {
+    const user = await open(proposal({ usable: false, enabled: false, problem: 'Not mounted: /var/lib/nano-cloud/backups' }));
+    const sw = await screen.findByRole('switch');
+    expect(sw).not.toBeChecked();
+    expect(sw).toBeDisabled();
+    expect(screen.getByText(/Not mounted/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Launch PostgreSQL' }));
+    expect(createService).toHaveBeenCalledWith(expect.objectContaining({ backup: null }));
+  });
+
+  it('does not let it launch before it knows whether to schedule a backup', async () => {
+    vi.mocked(fetchBackupProposal).mockImplementationOnce(() => new Promise(() => {}));
+    render(<ServiceCreateDrawer recipe={postgres} taken={new Set()} onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Launch PostgreSQL' })).toBeDisabled();
+  });
+
+  it('a daemon without backups launches as before', async () => {
+    vi.mocked(fetchBackupProposal).mockRejectedValueOnce(new Error('backups are unavailable on this host'));
+    vi.mocked(createService).mockResolvedValue(service({ name: 'pg-1' }));
+    render(<ServiceCreateDrawer recipe={postgres} taken={new Set()} onClose={vi.fn()} onCreated={vi.fn()} />);
+    const go = screen.getByRole('button', { name: 'Launch PostgreSQL' });
+    await waitFor(() => expect(go).toBeEnabled());
+    await userEvent.setup().click(go);
+    expect(vi.mocked(createService).mock.calls[0][0]).not.toHaveProperty('backup');
   });
 });

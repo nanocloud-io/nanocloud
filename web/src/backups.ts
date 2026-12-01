@@ -358,3 +358,18 @@ const UNDO_FOR = 24 * 3600;
 export function undoOffered(undo: { at_unix: number } | null | undefined, lastOkUnix: number, nowUnix: number): boolean {
   return !!undo && nowUnix - undo.at_unix < UNDO_FOR && lastOkUnix <= undo.at_unix;
 }
+
+// backupCommands are what the command palette offers for backups: the page,
+// and a backup now for each service that can be backed up and is not already
+// being worked on.
+export function backupCommands(
+  o: BackupOverview | null,
+  h: { goToBackups: () => void; backUp: (name: string) => void },
+): { id: string; label: string; hint?: string; run: () => void }[] {
+  return [
+    { id: 'go-backups', label: 'Go to Backups', run: h.goToBackups },
+    ...(o?.subjects ?? [])
+      .filter(s => s.kind === 'service' && s.backupable && !s.deleted && !s.busy)
+      .map(s => ({ id: `backup-${s.name}`, label: `Back up ${s.name} now`, hint: 'Backups', run: () => h.backUp(s.name) })),
+  ];
+}

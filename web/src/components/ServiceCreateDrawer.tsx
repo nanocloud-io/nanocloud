@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { CreateServicePayload, Service, ServiceRecipe } from '../types';
-import { createService } from '../api';
+import type { BackupDestination, BackupProposal, CreateServicePayload, Service, ServiceRecipe } from '../types';
+import { protectionWord } from '../backups';
+import { Switch } from '../ui/Switch';
+import { createService, fetchBackupProposal } from '../api';
 import { SERVICE_NAME_PATTERN, machineCount, machines, machineSummary, sizeSummary, suggestName } from '../services';
 import { ChoiceList } from '../ui/ChoiceList';
 import { ServiceGlyph } from '../ui/ServiceGlyph';
@@ -9,6 +11,8 @@ interface ServiceCreateDrawerProps {
   recipe: ServiceRecipe;
   // Names already used by a service or a VM; a service's VM takes its name.
   taken: Set<string>;
+  // Where a first backup may go; the daemon's own proposal is used until known.
+  backupDestinations?: BackupDestination[];
   onClose: () => void;
   onCreated: (svc: Service) => void;
 }
@@ -28,10 +32,17 @@ const label: React.CSSProperties = { display: 'block', fontSize: 13, fontWeight:
 const help: React.CSSProperties = { fontSize: 12, color: 'var(--nd-muted)', marginTop: 5 };
 const fieldError: React.CSSProperties = { fontSize: 12, color: 'var(--nd-danger)', marginTop: 5 };
 
+// destinationChoices are the places a first backup may go: those that can be
+// used, or, when the list is not known yet, the one the daemon proposed.
+function destinationChoices(list: BackupDestination[], p: BackupProposal): { name: string; level: number }[] {
+  const usable = list.filter(d => !d.problem);
+  return usable.length > 0 ? usable : [{ name: p.destination ?? 'this-disk', level: p.level ?? 1 }];
+}
+
 // ServiceCreateDrawer asks for the few things a service needs — a name, a
 // size, its settings — and launches it. Everything else, secrets included,
 // the daemon decides.
-export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: ServiceCreateDrawerProps) {
+export function ServiceCreateDrawer({ recipe, taken, backupDestinations = [], onClose, onCreated }: ServiceCreateDrawerProps) {
   const [name, setName] = useState(() => suggestName(recipe, taken));
   const [size, setSize] = useState(() => (recipe.sizes.find(s => s.default) ?? recipe.sizes[0]).id);
   const settings = recipe.params.filter(p => !p.generate);
@@ -42,6 +53,12 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
   const [sshKey, setSshKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What the daemon proposes for backups: undefined while it is being asked,
+  // null when the service has nothing to dump or the daemon has no backups.
+  const [proposal, setProposal] = useState<BackupProposal | null | undefined>(undefined);
+  const [backupOn, setBackupOn] = useState(false);
+  const [backupDest, setBackupDest] = useState('');
+  const backupId = useId();
   const titleId = useId();
   const firstField = useRef<HTMLInputElement>(null);
 
@@ -51,6 +68,22 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
     firstField.current?.select();
     return () => previous?.focus?.();
   }, []);
+
+  useEffect(() => {
+    let live = true;
+    fetchBackupProposal(recipe.id).then(
+      p => {
+        if (!live) return;
+        setProposal(p.offered ? p : null);
+        setBackupOn(!!p.offered && !!p.enabled && !!p.usable);
+        setBackupDest(p.destination ?? '');
+      },
+      () => live && setProposal(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [recipe.id]);
 
   const nameProblem = !SERVICE_NAME_PATTERN.test(name)
     ? 'Lowercase letters, digits and dashes, starting with a letter.'
@@ -67,12 +100,18 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
 
   async function launch(e: React.FormEvent) {
     e.preventDefault();
-    if (invalid || busy) return;
+    if (invalid || busy || proposal === undefined) return;
     setBusy(true);
     setError(null);
     const payload: CreateServicePayload = { name, recipe: recipe.id, size, params };
     if (githubUser.trim()) payload.github_user = githubUser.trim();
     if (sshKey.trim()) payload.ssh_public_key = sshKey.trim();
+    if (proposal) {
+      payload.backup =
+        backupOn && proposal.usable && proposal.when && proposal.keep
+          ? { enabled: true, when: proposal.when, destination: backupDest, keep: proposal.keep, paused: false }
+          : null;
+    }
     try {
       onCreated(await createService(payload));
     } catch (err) {
@@ -161,6 +200,50 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
             onChange={setSize}
             choices={recipe.sizes.map(s => ({ value: s.id, title: s.label, aside: sizeSummary(s) }))}
           />
+
+          {proposal && (
+            <fieldset style={{ border: 'none', margin: 0, padding: 0 }}>
+              <legend style={{ ...label, padding: 0 }}>Backups</legend>
+              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+                <Switch checked={backupOn} onChange={setBackupOn} disabled={!proposal.usable} aria-labelledby={`${backupId}-s`} />
+                <div id={`${backupId}-s`} style={{ fontSize: 14 }}>
+                  {proposal.sentence}
+                </div>
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <label style={label} htmlFor={`${backupId}-where`}>
+                  Where
+                </label>
+                <select
+                  id={`${backupId}-where`}
+                  value={backupDest}
+                  onChange={e => setBackupDest(e.target.value)}
+                  disabled={!backupOn}
+                  style={input}
+                >
+                  {destinationChoices(backupDestinations, proposal).map(d => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} · {protectionWord(d.level)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {proposal.problem ? (
+                <div style={fieldError}>{proposal.problem}</div>
+              ) : (
+                <div style={help}>
+                  {protectionWord(
+                    destinationChoices(backupDestinations, proposal).find(d => d.name === backupDest)?.level ?? proposal.level ?? 1,
+                  )}
+                  .
+                  {(destinationChoices(backupDestinations, proposal).find(d => d.name === backupDest)?.level ?? 1) <= 1
+                    ? ' Add a folder on another disk later, in Backups.'
+                    : ''}
+                </div>
+              )}
+              <div style={help}>Each backup is test-restored into a scratch copy.</div>
+            </fieldset>
+          )}
 
           {settings.map(p => (
             <div key={p.id}>
@@ -288,7 +371,7 @@ export function ServiceCreateDrawer({ recipe, taken, onClose, onCreated }: Servi
           </button>
           <button
             type="submit"
-            disabled={invalid || busy}
+            disabled={invalid || busy || proposal === undefined}
             style={{
               minHeight: 38,
               padding: '0 18px',

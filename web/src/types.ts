@@ -519,6 +519,8 @@ export interface Service {
   vm_password: string;
   // How its backups stand; absent from a daemon without backups.
   backup?: BackupSummary;
+  // Set on a create's answer when the service was made but its schedule was not saved.
+  backup_error?: string;
 }
 
 export interface ServiceMember {
@@ -556,6 +558,8 @@ export interface CreateServicePayload {
   params?: Record<string, string>;
   ssh_public_key?: string;
   github_user?: string;
+  // The schedule to start with; null, or absent, is none.
+  backup?: BackupPolicyBody | null;
 }
 
 // App routing
@@ -842,4 +846,31 @@ export interface BackupRestoreStarted {
   copy?: string;
   connect?: string;
   copy_back?: string;
+}
+
+// What the launch form proposes for a service: nightly, kept 7, 4 and 3, to
+// This disk. Nothing is saved until the form sends it back with the create.
+export interface BackupProposal {
+  recipe: string;
+  // False for a service that has nothing to dump.
+  offered: boolean;
+  enabled?: boolean;
+  when?: BackupWhen;
+  keep?: BackupKeep;
+  destination?: string;
+  destination_label?: string;
+  level?: number;
+  level_word?: string;
+  usable?: boolean;
+  problem?: string;
+  sentence?: string;
+  timezone?: string;
+  first_run?: string;
+  first_run_unix?: number;
+}
+
+// What deleting a service with its backups reports.
+export interface ServiceDeleteResult {
+  deleted_backups?: number;
+  backups_problem?: string;
 }

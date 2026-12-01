@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  backupCommands,
   backupStatus,
   describeBackup,
   filterSubjects,
@@ -351,5 +352,32 @@ describe('undoOffered', () => {
   });
   it('is not there when there was no restore', () => {
     expect(undoOffered(null, 0, at)).toBe(false);
+  });
+});
+
+describe('backupCommands', () => {
+  const ran: string[] = [];
+  const handlers = { goToBackups: () => ran.push('go'), backUp: (n: string) => ran.push(`back up ${n}`) };
+
+  it('always offers the way to the Backups page', () => {
+    const cmds = backupCommands(null, handlers);
+    expect(cmds.map(c => c.label)).toEqual(['Go to Backups']);
+  });
+
+  it('offers a backup now for each service that can be backed up and is not busy', () => {
+    const o = overview([
+      subject('db'),
+      subject('busy', { busy: true }),
+      subject('gone', { deleted: true, backupable: false }),
+      subject('vm', { kind: 'vm', backupable: false }),
+    ]);
+    expect(backupCommands(o, handlers).map(c => c.label)).toEqual(['Go to Backups', 'Back up db now']);
+  });
+
+  it('runs what it says', () => {
+    ran.length = 0;
+    const o = overview([subject('db')]);
+    for (const c of backupCommands(o, handlers)) c.run();
+    expect(ran).toEqual(['go', 'back up db']);
   });
 });

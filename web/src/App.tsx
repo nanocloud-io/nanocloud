@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import './index.css';
-import type { VM, StoragePool, HostBridge, NetworkLease, NanoEvent, ServiceRecipe } from './types';
+import type { VM, StoragePool, HostBridge, NetworkLease, NanoEvent, ServiceRecipe, ServiceDeleteResult } from './types';
 import {
   listVMs,
+  backUpNow,
   startVM,
   stopVM,
   deleteVM,
@@ -51,7 +52,9 @@ import { useImages } from './hooks/useImages';
 import { useServices } from './hooks/useServices';
 import { useBackups } from './hooks/useBackups';
 import { BackupsPage } from './components/backups/BackupsPage';
-import { needsYou } from './backups';
+import { ServiceDeleteDialog } from './components/ServiceDeleteDialog';
+import { backupCommands, needsYou } from './backups';
+import { BackupNudge } from './components/backups/BackupNudge';
 import { routeForView, useRoute } from './route';
 import { CommandPalette, isPaletteShortcut, type Command } from './ui/CommandPalette';
 import { Spinner } from './ui/Spinner';
@@ -389,17 +392,26 @@ export default function App() {
     }
   }
 
-  async function handleDeleteService(name: string) {
-    const ok = await confirm({
-      title: `Delete ${name}?`,
-      body: 'Its VMs and everything stored on them are deleted too. This cannot be undone.',
-      confirmLabel: 'Delete service',
+  // The service being asked about, and what its backups amount to.
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const backupsOf = (name: string) => {
+    const held = backups?.subjects.find(b => b.kind === 'service' && b.name === name)?.held ?? {};
+    const all = Object.values(held);
+    return all.length ? { count: all.reduce((n, h) => n + h.backups, 0), bytes: all.reduce((n, h) => n + h.bytes, 0) } : null;
+  };
+
+  async function handleDeleteService(name: string, opts?: { deleteBackups: boolean; confirm: string }) {
+    setDeleting(null);
+    const out: { result?: ServiceDeleteResult } = {};
+    const done = await serviceAction(name, 'delete', async n => {
+      out.result = (await deleteService(n, opts)) as ServiceDeleteResult | undefined;
     });
-    if (!ok) return;
-    if (await serviceAction(name, 'delete', deleteService)) {
-      push('success', `Deleted ${name}.`);
-      if (selectedService === name) navigate({ view: 'services' }, { replace: true });
-    }
+    if (!done) return;
+    const gone = out.result?.deleted_backups ? ` Its ${out.result.deleted_backups} backups were deleted too.` : '';
+    push('success', `Deleted ${name}.${gone}`);
+    if (out.result?.backups_problem) push('error', `Some of its backups could not be deleted: ${out.result.backups_problem}`);
+    refreshBackups();
+    if (selectedService === name) navigate({ view: 'services' }, { replace: true });
   }
 
   const selectedSvc = services.find(s => s.name === selectedService) ?? null;
@@ -430,6 +442,17 @@ export default function App() {
       run: () => openService(svc.name),
     })),
     { id: 'go-images', label: 'Go to Images', run: () => goTo('images') },
+    ...backupCommands(backups, {
+      goToBackups: () => goTo('backups'),
+      backUp: name =>
+        void backUpNow('service', name).then(
+          () => {
+            push('success', `Backing up ${name}.`);
+            refreshBackups();
+          },
+          e => pushError(`Could not back up ${name}`, e),
+        ),
+    }),
     { id: 'go-settings', label: 'Go to Settings', run: () => goTo('settings') },
     {
       id: 'theme',
@@ -527,6 +550,9 @@ export default function App() {
 
           {!vmsLoading && view === 'dashboard' && (
             <ErrorBoundary label="Dashboard">
+              <div style={{ padding: '16px clamp(16px, 3vw, 40px) 0' }}>
+                <BackupNudge overview={backups} onChanged={refreshBackups} />
+              </div>
               <Dashboard
                 vms={displayVms}
                 vmsError={vmsError}
@@ -588,7 +614,7 @@ export default function App() {
                 onBack={() => goTo('services')}
                 onStart={() => serviceAction(selectedSvc.name, 'start', startService)}
                 onStop={() => serviceAction(selectedSvc.name, 'stop', stopService)}
-                onDelete={() => handleDeleteService(selectedSvc.name)}
+                onDelete={() => setDeleting(selectedSvc.name)}
                 onAddWorker={() => serviceAction(selectedSvc.name, 'add a worker to', n => addServiceWorkers(n).then(() => undefined))}
                 onRemoveWorker={vm =>
                   serviceAction(selectedSvc.name, `remove ${vm} from`, n => removeServiceWorker(n, vm).then(() => undefined))
@@ -704,9 +730,12 @@ export default function App() {
             <ServiceCreateDrawer
               recipe={launchRecipe}
               taken={takenNames}
+              backupDestinations={backups?.destinations}
               onClose={() => setLaunchRecipe(null)}
               onCreated={svc => {
                 setLaunchRecipe(null);
+                if (svc.backup_error) push('error', `${svc.name} was created, but its backup schedule was not saved: ${svc.backup_error}`);
+                refreshBackups();
                 setServices(prev => [...prev.filter(s => s.name !== svc.name), svc]);
                 openService(svc.name);
                 fetchServices();
@@ -716,6 +745,15 @@ export default function App() {
         )}
 
         {confirmDialog}
+
+        {deleting && (
+          <ServiceDeleteDialog
+            name={deleting}
+            backups={backupsOf(deleting)}
+            onConfirm={opts => void handleDeleteService(deleting, opts)}
+            onCancel={() => setDeleting(null)}
+          />
+        )}
 
         {guardedDelete && (
           <ErrorBoundary label="Delete VM" onDismiss={() => setGuardedDelete(null)}>
