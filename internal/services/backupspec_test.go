@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/nanocloud-io/nanocloud/internal/backup"
 )
 
 const backupCanary = "Canary-pw-9f3a1c"
@@ -429,5 +432,85 @@ func TestMySQLDropCopy_ToleratesAGrantThatIsGone(t *testing.T) {
 	_, errs, status = run(t, script, "", stub("echo 'ERROR 1045 (28000): Access denied' >&2; exit 1"))
 	if status == 0 || strings.Contains(errs, "DROP DATABASE") {
 		t.Errorf("another revoke failure: status %d\n%s", status, errs)
+	}
+}
+
+// A copy that is already there is not the restore's to build over or, when it
+// fails, to drop, so the script says so before it creates anything.
+func TestRestoreCopy_ScriptsStopBeforeCreatingACopyThatExists(t *testing.T) {
+	for _, tc := range []struct {
+		recipe string
+		stubs  map[string]string
+		made   string
+	}{
+		{"postgres", map[string]string{
+			"psql": logArgs + "[ -n \"$STUB_EXISTS\" ] && echo 1\nexit 0\n", "createdb": logArgs, "dropdb": logArgs,
+			"pg_restore": "cat >/dev/null\n",
+		}, "createdb"},
+		{"mysql", map[string]string{
+			"mysql": logArgs + "[ -n \"$STUB_EXISTS\" ] && echo 1\nexit 0\n", "gunzip": "cat >/dev/null\n",
+		}, "CREATE DATABASE"},
+	} {
+		t.Run(tc.recipe, func(t *testing.T) {
+			script := renderedBackup(t, tc.recipe, "restore_copy")
+			_, log, status := run(t, script, "dump", tc.stubs, "STUB_EXISTS=1")
+			if status != ExitCopyExists || strings.Contains(log, tc.made) || strings.Contains(log, "drop") {
+				t.Fatalf("an existing copy: status %d, want %d, nothing created or dropped\n%s", status, ExitCopyExists, log)
+			}
+			if _, log, status = run(t, script, "dump", tc.stubs); status != 0 || !strings.Contains(log, tc.made) {
+				t.Fatalf("a new copy: status %d, want 0 and %q\n%s", status, tc.made, log)
+			}
+		})
+	}
+}
+
+// The names a backup makes from a database name (a scratch copy, a copy to
+// open, the one a swap builds) must fit under both engines' 63-byte limit, so
+// the recipes may not admit a name longer than backups support.
+func TestRecipes_DatabaseNameLimitIsWhatBackupsSupport(t *testing.T) {
+	for _, id := range []string{"postgres", "mysql"} {
+		r, _ := RecipeByID(id)
+		p, ok := r.param("database")
+		if !ok || p.Pattern == "" {
+			t.Fatalf("%s has no database param with a pattern", id)
+		}
+		re := regexp.MustCompile(p.Pattern)
+		for n := 1; n <= 70; n++ {
+			if got, want := re.MatchString(strings.Repeat("a", n)), n <= backup.MaxDatabaseName; got != want {
+				t.Errorf("%s: a database name of %d characters is accepted = %v, want %v", id, n, got, want)
+				break
+			}
+		}
+	}
+}
+
+func TestLoadCatalog_BackupRefusesADatabaseNameLongerThanBackupsSupport(t *testing.T) {
+	doc := func(pattern string) fstest.MapFS {
+		return fstest.MapFS{"catalog/demo.yaml": {Data: []byte(`id: demo
+name: Demo
+category: x
+description: d
+image: ubuntu-24.04
+sizes: [{id: s, label: S, vcpus: 1, memory_mb: 512, disk_gb: 5}]
+install: echo hi
+params:
+  - {id: database, label: D, default: app, pattern: '` + pattern + `'}
+backup:
+  ext: sql
+  includes: i
+  excludes: e
+  free: echo 1 1
+  restore: cat
+  restore_copy: cat
+  drop_copy: ':'
+  count: echo 1 1
+  dump: dump {{.database}}
+`)}}
+	}
+	if _, err := loadCatalog(doc(`^[a-z]{1,36}$`)); err != nil {
+		t.Fatalf("a pattern within the limit: %v", err)
+	}
+	if _, err := loadCatalog(doc(`^[a-z]{1,62}$`)); err == nil || !strings.Contains(err.Error(), "database") {
+		t.Fatalf("a pattern that admits names too long to back up: %v", err)
 	}
 }

@@ -110,14 +110,6 @@ type Counts struct {
 	RowsEstimate int64 `json:"rows_estimate"`
 }
 
-// Param is what the sanitiser needs to know of a recipe parameter, so that
-// this package does not import services.
-type Param struct {
-	ID       string
-	Secret   bool
-	Generate bool
-}
-
 // SanitizeVM builds a VM's manifest spec from its entry. It copies field by
 // field: the entry's cloud-init WriteFiles and RunCmd carry a service's
 // rendered passwords, its pool and disk paths name this host, and its
@@ -141,19 +133,6 @@ func SanitizeVM(e metadata.VMEntry, poolName string) *VMSpec {
 		s.Disks = append(s.Disks, DiskSpec{Target: d.Target, SizeGB: d.SizeGB, Format: d.Format, Bus: d.Bus})
 	}
 	return s
-}
-
-// SanitizeParams returns the values of the recipe's params that are neither
-// secret nor generated. A value the recipe does not declare is dropped too,
-// since nothing says it is safe.
-func SanitizeParams(params []Param, values map[string]string) map[string]string {
-	out := make(map[string]string)
-	for _, p := range params {
-		if v, ok := values[p.ID]; ok && !p.Secret && !p.Generate {
-			out[p.ID] = v
-		}
-	}
-	return out
 }
 
 // Encode returns m as manifest.json, in the current format.

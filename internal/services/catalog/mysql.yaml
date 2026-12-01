@@ -10,7 +10,7 @@ sizes:
   - {id: medium, label: Medium, vcpus: 2, memory_mb: 2048, disk_gb: 20, default: true}
   - {id: large, label: Large, vcpus: 4, memory_mb: 8192, disk_gb: 40}
 params:
-  - {id: database, label: Database, default: app, pattern: '^[a-z_][a-z0-9_]{0,62}$', hint: "lowercase letters, digits and _"}
+  - {id: database, label: Database, default: app, pattern: '^[a-z_][a-z0-9_]{0,35}$', hint: "lowercase letters, digits and _"}
   - {id: user, label: User, default: app, pattern: '^[a-z_][a-z0-9_]{0,31}$', hint: "lowercase letters, digits and _"}
   - {id: password, label: Password, generate: 24, secret: true}
 ports: [3306]
@@ -72,6 +72,9 @@ backup:
   restore_copy: |
     set -o pipefail
     my() { sudo -n mysql "$@"; }
+    # A name that is taken is not this restore's to build over, or to drop if it fails.
+    there=$(my -N -B -e "SELECT 1 FROM information_schema.schemata WHERE schema_name = '{{.db}}'") || exit
+    [ -z "$there" ] || { echo "a database named {{.db}} already exists" >&2; exit 4; }
     my -e 'CREATE DATABASE `{{.db}}`' || exit
     rc=0
     gunzip -c | my --init-command="SET sql_log_bin=0" {{.db}} || rc=$?

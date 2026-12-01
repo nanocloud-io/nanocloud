@@ -230,7 +230,10 @@ func (d *Desk) BackupsOf(ctx context.Context, kind, name string) (BackupList, er
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		if lerr != nil {
+		if errors.Is(lerr, ErrTruncated) {
+			// Readable, only long: what was read is shown, and it is said there is more.
+			out.Truncated = true
+		} else if lerr != nil {
 			out.Unreachable = append(out.Unreachable, n)
 			continue
 		}

@@ -21,6 +21,7 @@ type fakeRestorer struct {
 	free, need int64
 	freeErr    error
 	restore    func(ctx context.Context, db string, r io.Reader) error
+	recipe     string // what Recipe says the service is
 	counts     Counts
 	restored   []byte
 	dropCtxErr []error // ctx.Err() as each DropCopy saw it
@@ -28,7 +29,7 @@ type fakeRestorer struct {
 }
 
 func newFakeRestorer() *fakeRestorer {
-	return &fakeRestorer{free: 1 << 30, need: 1 << 20, counts: Counts{Tables: 3, RowsEstimate: 120},
+	return &fakeRestorer{recipe: "postgres", free: 1 << 30, need: 1 << 20, counts: Counts{Tables: 3, RowsEstimate: 120},
 		entered: make(chan struct{}, 4)}
 }
 
@@ -43,6 +44,8 @@ func (f *fakeRestorer) log() []string {
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
 }
+
+func (f *fakeRestorer) Recipe(string) (string, error) { return f.recipe, nil }
 
 func (f *fakeRestorer) Free(context.Context, string) (int64, int64, error) {
 	f.note("free")

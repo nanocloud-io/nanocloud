@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/nanocloud-io/nanocloud/internal/storage"
@@ -19,6 +20,10 @@ import (
 // way that left the old database where it was, which only an engine that
 // swaps the new one in can promise.
 var ErrNotReplaced = errors.New("the database was not replaced")
+
+// ErrCopyExists is wrapped by RestoreCopy's error when a database of that name
+// already existed, so nothing was created and nothing may be dropped.
+var ErrCopyExists = errors.New("a database with that name already exists")
 
 // Replacer puts a dump in place of a service's live database. Like Restorer it
 // is satisfied by the services manager.
@@ -36,8 +41,9 @@ type Replacer interface {
 
 // UndoRecord is what a restore leaves so it can be taken back: the backup it
 // made of the database it replaced. It is written before the database is
-// touched, and kept when the restore fails, because a restore with no swap
-// that fails midway is mended by exactly this.
+// touched, and kept when the restore fails unless it is known to have changed
+// nothing, because a restore with no swap that fails midway is mended by
+// exactly this.
 type UndoRecord struct {
 	// BackupID is the before-restore backup, held in Destination.
 	BackupID    string `json:"backup_id"`
@@ -47,14 +53,15 @@ type UndoRecord struct {
 	AtUnix     int64  `json:"at_unix"`
 }
 
-// copyNamePattern is <database>_restored_<month and day>_<4 hex digits>. The
-// suffix is random so that a name can never be one that exists already, which
-// is what makes dropping a copy after a failed restore safe.
-var copyNamePattern = regexp.MustCompile(`^([A-Za-z0-9_]{1,40})_restored_[0-9]{4}_[0-9a-f]{4}$`)
+// copyNamePattern is <database>_restored_<month and day>_<12 hex digits>. The
+// suffix is random so that a name is, but for 48 bits of chance, one that does
+// not exist, and a database name of up to MaxDatabaseName characters leaves the
+// whole under the engines' 63-byte limit.
+var copyNamePattern = regexp.MustCompile(`^([A-Za-z0-9_]{1,` + strconv.Itoa(MaxDatabaseName) + `})_restored_[0-9]{4}_[0-9a-f]{12}$`)
 
 // NewCopyName names a copy of database db made at t.
 func NewCopyName(db string, t time.Time) string {
-	var b [2]byte
+	var b [6]byte
 	_, _ = rand.Read(b[:]) // never fails since Go 1.24
 	return fmt.Sprintf("%s_restored_%s_%s", db, t.Format("0102"), hex.EncodeToString(b[:]))
 }
@@ -62,6 +69,23 @@ func NewCopyName(db string, t time.Time) string {
 // ValidCopyName reports whether name could have been made by NewCopyName, so
 // that a request to drop a database cannot name the live one.
 func ValidCopyName(name string) bool { return copyNamePattern.MatchString(name) }
+
+// checkKind refuses a backup of one kind of service for a service of another.
+// The restore scripts belong to the service's recipe: run over a dump they do
+// not understand they empty the database first and only then fail.
+func checkKind(rs Restorer, service string, m Manifest) error {
+	if m.Spec.ServiceSpec == nil {
+		return errors.New("this backup's record is not one a restore can use")
+	}
+	have, err := rs.Recipe(service)
+	if err != nil {
+		return fmt.Errorf("couldn't tell what kind of service %s is, so nothing was changed: %w", service, err)
+	}
+	if want := m.Spec.Recipe; have != want {
+		return fmt.Errorf("this backup is of a %s service; %s is a %s service", want, service, have)
+	}
+	return nil
+}
 
 // checkRestore refuses a restore request that could never be run.
 func (r *Runner) checkRestore(req Request) error {
@@ -121,6 +145,9 @@ func (r *Runner) runRestore(j *job) (err error) {
 	if len(m.Files) != 1 || m.Spec.ServiceSpec == nil {
 		return errors.New("this backup's record is not one a restore can use")
 	}
+	if err = checkKind(r.cfg.Restorer, j.Subject, m); err != nil {
+		return err
+	}
 	file := m.Files[0]
 	if file.Encrypted {
 		return errors.New("an encrypted backup cannot be restored yet")
@@ -159,11 +186,16 @@ func (r *Runner) runRestore(j *job) (err error) {
 		return err
 	}
 	staged := filepath.Join(dir, "dump.partial")
+	guard, err := r.guardStaging(dir, file.Bytes)
+	if err != nil {
+		return err
+	}
 	f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	serr := Stage(func() (io.ReadCloser, error) { return d.Get(ctx, key) }, progress{f, j}, file)
+	guard.w = f
+	serr := Stage(func() (io.ReadCloser, error) { return d.Get(ctx, key) }, progress{guard, j}, file)
 	if err = errors.Join(serr, f.Close()); err != nil {
 		return err
 	}
@@ -205,8 +237,8 @@ func (r *Runner) restoreCopy(j *job, staged string) error {
 		r.setNote(j, cleanText(r.red, err.Error()))
 		return nil
 	}
-	if err != nil {
-		// The name is new, so whatever exists under it is this job's.
+	if err != nil && !errors.Is(err, ErrCopyExists) {
+		// A name that did not exist is the job's own, whatever is under it now.
 		c, cancel := context.WithTimeout(context.WithoutCancel(j.ctx), cleanupTimeout)
 		defer cancel()
 		if derr := r.cfg.Restorer.DropCopy(c, j.Subject, j.req.CopyName); derr != nil {
@@ -229,11 +261,15 @@ func (r *Runner) replace(j *job, staged string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	key := j.Kind + "/" + j.Subject
+	var prev UndoRecord
+	var had bool
 	err := r.cfg.Store.Update(func(st *State) error {
 		if st.Undo == nil {
 			st.Undo = make(map[string]UndoRecord)
 		}
-		st.Undo[j.Kind+"/"+j.Subject] = UndoRecord{BackupID: b.BackupID, Destination: j.req.DestName,
+		prev, had = st.Undo[key]
+		st.Undo[key] = UndoRecord{BackupID: b.BackupID, Destination: j.req.DestName,
 			RestoredID: j.req.RestoreID, AtUnix: r.cfg.Now().Unix()}
 		return nil
 	})
@@ -257,6 +293,18 @@ func (r *Runner) replace(j *job, staged string) error {
 	case errors.Is(err, ErrRestoredWithWarnings):
 		r.setNote(j, cleanText(r.red, err.Error()))
 	case errors.Is(err, ErrNotReplaced):
+		// Nothing changed, so the way back from the restore before this one is
+		// still the only one there is.
+		if uerr := r.cfg.Store.Update(func(st *State) error {
+			if had {
+				st.Undo[key] = prev
+			} else {
+				delete(st.Undo, key)
+			}
+			return nil
+		}); uerr != nil {
+			r.logf("backup: job %s: could not put back the undo record: %v", j.ID, uerr)
+		}
 		return err
 	default:
 		return fmt.Errorf("%w. The database may have been changed: Undo restore puts back the copy taken just before", err)

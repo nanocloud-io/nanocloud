@@ -27,6 +27,9 @@ var (
 	// ErrBelowReserve means writing on would leave the destination with less
 	// free space than the reserve kept for the guests.
 	ErrBelowReserve = errors.New("backup: not enough free space left at the destination")
+	// ErrTruncated is returned by List together with the objects it did read,
+	// when there were more than one listing returns.
+	ErrTruncated = errors.New("backup: the destination holds more objects than one listing returns")
 	// ErrNonLocalFolder refuses a folder whose disk can leave this box. It
 	// goes when encryption does; until then plaintext must not be put there.
 	ErrNonLocalFolder = errors.New("backup: this disk can be carried away or is shared over the network, so its backups must be encrypted. Nano Cloud can't encrypt backups yet in this version")
@@ -37,10 +40,8 @@ const (
 	// "nanocloud/<box>" tree List walks, and on the same filesystem as it, so
 	// the rename that publishes a file is atomic.
 	stagingDir = ".staging"
-	// minReserve and the 5% below are what a job must leave free.
-	minReserve = 5 << 30
-	// checkEvery is how many bytes Put writes between free-space checks.
-	checkEvery = 256 << 20
+	// maxListed is the most objects one List returns.
+	maxListed = 100000
 )
 
 // folderREADME is written once, so the backups can be restored by hand.
@@ -88,6 +89,7 @@ type Folder struct {
 	space      func() (free, total int64, err error)
 	reserve    func(total int64) int64
 	checkEvery int64
+	maxList    int
 }
 
 // FolderDev returns the st_dev of dir, to record when a folder is saved.
@@ -168,9 +170,6 @@ func sourceDevs(probe func(string) Evidence, dirs []string, stateDir string) []u
 	}
 	return devs
 }
-
-// defaultReserve is the larger of 5 GiB and 5% of the filesystem.
-func defaultReserve(total int64) int64 { return max(minReserve, total/20) }
 
 // open returns a handle on the folder confined to it, after checking the
 // disk behind it is the one that was saved. The device is read from the
@@ -402,9 +401,19 @@ func (f *Folder) List(ctx context.Context, prefix ObjectPrefix) ([]Object, error
 	}
 	defer r.Close() //nolint:errcheck // the handle is only a directory
 
+	limit := f.maxList
+	if limit <= 0 {
+		limit = maxListed
+	}
 	start := strings.TrimSuffix(pre, "/")
 	var out []Object
+	truncated := false
 	err = fs.WalkDir(r.FS(), start, func(p string, d fs.DirEntry, werr error) error {
+		// A share with a great many files, or one that hangs, must not outlast
+		// the caller's deadline.
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if werr != nil {
 			if p == start && missing(werr) {
 				return fs.SkipAll
@@ -432,6 +441,10 @@ func (f *Folder) List(ctx context.Context, prefix ObjectPrefix) ([]Object, error
 		if ierr != nil {
 			return nil
 		}
+		if len(out) == limit {
+			truncated = true
+			return fs.SkipAll
+		}
 		out = append(out, Object{Key: k, Size: info.Size()})
 		return nil
 	})
@@ -441,6 +454,9 @@ func (f *Folder) List(ctx context.Context, prefix ObjectPrefix) ([]Object, error
 	// Directory order is by component, which differs from string order when a
 	// name holds "-" or "."; MemDestination sorts whole paths.
 	sort.Slice(out, func(i, j int) bool { return out[i].Key.s < out[j].Key.s })
+	if truncated {
+		return out, ErrTruncated
+	}
 	return out, nil
 }
 

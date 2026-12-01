@@ -12,6 +12,14 @@ import (
 // restore to call verified without saying so.
 const ExitRestoredWithWarnings = 3
 
+// ExitCopyExists is the status a restore_copy script exits with when a
+// database of that name is already there, before it has created anything.
+const ExitCopyExists = 4
+
+// maxBackupDatabaseName is the longest database name a backup supports; it
+// must equal backup.MaxDatabaseName (manager_backup.go checks that).
+const maxBackupDatabaseName = 36
+
 // BackupSpec says how a database recipe is dumped and restored. Every command
 // is a bash script over the recipe's non-secret params; the manager runs it
 // as `bash -c <script>` on the service's VM, so an `exit` ends the script.
@@ -106,6 +114,9 @@ func (r Recipe) validateBackup() error {
 	if _, ok := r.param("db"); ok {
 		return fmt.Errorf("backup: param id \"db\" is the name of the copy")
 	}
+	if err := r.checkDatabaseNameLimit(); err != nil {
+		return err
+	}
 	for _, c := range []struct {
 		what, text string
 		copy       bool
@@ -123,6 +134,32 @@ func (r Recipe) validateBackup() error {
 		}
 		if _, err := r.RenderBackup(c.text, nil, db); err != nil {
 			return fmt.Errorf("backup %s: %w (a backup may use only params that are not secret or generated)", c.what, err)
+		}
+	}
+	return nil
+}
+
+// checkDatabaseNameLimit refuses a recipe whose database param admits a name
+// longer than backups support: the names made from it (a scratch copy, a copy
+// to open, the one a swap builds) would pass an engine's 63-byte limit.
+// shortcut: probes with repeated "a", "A", "0" and "_" and so misses a pattern
+// that admits only longer names built from other characters; revisit if a
+// recipe ever has one.
+func (r Recipe) checkDatabaseNameLimit() error {
+	p, ok := r.param("database")
+	if !ok {
+		return nil
+	}
+	if p.Pattern == "" {
+		return nil // the shipped recipes are checked to have one by a test
+	}
+	re, err := regexp.Compile(p.Pattern)
+	if err != nil {
+		return fmt.Errorf("backup: param \"database\": %w", err)
+	}
+	for _, c := range []string{"a", "A", "0", "_"} {
+		if re.MatchString(strings.Repeat(c, maxBackupDatabaseName+1)) {
+			return fmt.Errorf("backup: param \"database\" admits names longer than %d characters, which a backup cannot make copies of", maxBackupDatabaseName)
 		}
 	}
 	return nil

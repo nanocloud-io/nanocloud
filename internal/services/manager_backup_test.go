@@ -522,11 +522,11 @@ func TestSecretsCanary_NoCommandIsLogged(t *testing.T) {
 	must(err)
 	_, _, err = h.m.Free(ctx, "db")
 	must(err)
-	_, err = h.m.Counts(ctx, "db", "app_restored_1202_ab12")
+	_, err = h.m.Counts(ctx, "db", "app_restored_1202_ab12cd34ef56")
 	must(err)
-	must(h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12", strings.NewReader("x")))
+	must(h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12cd34ef56", strings.NewReader("x")))
 	must(h.m.Restore(ctx, "db", strings.NewReader("x")))
-	must(h.m.DropCopy(ctx, "db", "app_restored_1202_ab12"))
+	must(h.m.DropCopy(ctx, "db", "app_restored_1202_ab12cd34ef56"))
 	if !strings.Contains(strings.Join(sent, "\n"), inDB) {
 		t.Fatal("no command carried the planted value, so this test proves nothing")
 	}
@@ -537,10 +537,32 @@ func TestSecretsCanary_NoCommandIsLogged(t *testing.T) {
 	}
 	_, err = h.m.Dump(ctx, "db", io.Discard)
 	c.CaptureString("dump error", fmt.Sprint(err))
-	err = h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12", strings.NewReader("x"))
+	err = h.m.RestoreCopy(ctx, "db", "app_restored_1202_ab12cd34ef56", strings.NewReader("x"))
 	c.CaptureString("restore error", fmt.Sprint(err))
 	evs, _ := h.events.Since(0, 100)
 	b, _ := json.Marshal(evs) //nolint:errcheck // plain structs marshal
 	c.Capture("events", b)
 	c.Check()
+}
+
+// A bash that a signal ended has no exit status, which says nothing of whether
+// the swap had got as far as renaming the old database away.
+func TestRestore_ABashEndedBySignalNeverClaimsTheOldDatabaseSurvived(t *testing.T) {
+	h := readyServices(t, "db")
+	h.guest.stream = func(string, string, io.Reader, io.Writer) error { return exit(-1, "") }
+	err := h.m.Restore(context.Background(), "db", strings.NewReader("x"))
+	if err == nil || errors.Is(err, backup.ErrNotReplaced) {
+		t.Fatalf("a restore ended by a signal reported %v", err)
+	}
+}
+
+func TestRestoreCopy_AnExistingCopyIsReportedAsSuch(t *testing.T) {
+	h := readyServices(t, "db")
+	h.guest.stream = func(string, string, io.Reader, io.Writer) error {
+		return exit(ExitCopyExists, "a database named shop_restored already exists")
+	}
+	err := h.m.RestoreCopy(context.Background(), "db", "shop_restored", strings.NewReader("x"))
+	if !errors.Is(err, backup.ErrCopyExists) {
+		t.Fatalf("RestoreCopy over an existing copy: %v", err)
+	}
 }

@@ -22,7 +22,7 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/vm"
 )
 
-var copyName = regexp.MustCompile(`^app_restored_\d{4}_[0-9a-f]{4}$`)
+var copyName = regexp.MustCompile(`^app_restored_\d{4}_[0-9a-f]{12}$`)
 
 type restoreReply struct {
 	Job  string `json:"job"`
@@ -214,12 +214,12 @@ func TestRestoreCopy_AnswersWithTheCopyAndDropsItOnRequest(t *testing.T) {
 // Dropping is a script that takes any name, and the live database has one.
 func TestDropCopy_OnlyNamesARestoreCouldHaveMade(t *testing.T) {
 	f := newBackupFixture(t, localDisk)
-	for _, name := range []string{"app", "app_nc_verify", "app_restored_1202", "APP_restored_1202_ZZZZ", "app_restored_1202_ab12x"} {
+	for _, name := range []string{"app", "app_nc_verify", "app_restored_1202", "APP_restored_1202_ZZZZ", "app_restored_1202_ab12cd34ef56x"} {
 		if rec := f.as(true, http.MethodDelete, "/backups/service/db/copies/"+name, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("DELETE copies/%s = %d", name, rec.Code)
 		}
 	}
-	if rec := f.as(true, http.MethodDelete, "/backups/service/db3/copies/app_restored_1202_ab12", ""); rec.Code != http.StatusConflict {
+	if rec := f.as(true, http.MethodDelete, "/backups/service/db3/copies/app_restored_1202_ab12cd34ef56", ""); rec.Code != http.StatusConflict {
 		t.Errorf("a service that is not ready = %d", rec.Code)
 	}
 	if len(f.rs.dropped) != 0 {
@@ -417,5 +417,35 @@ func TestRestore_IsAcceptedWhileARetryWaits(t *testing.T) {
 	}
 	if rec := f.as(false, http.MethodPost, "/backups/service/db", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("back up now once the restore called the retry off = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A MySQL restore run over a Postgres dump drops the database and then fails to
+// read it, so a backup is refused for a service of another kind before any job.
+func TestRestore_RefusesABackupOfAnotherKindOfService(t *testing.T) {
+	f := newBackupFixture(t, localDisk)
+	id := f.backUp(t, "db")
+	if j := f.finished(t, f.restoreOK(t, true, "db", id, `{"mode":"replace"}`).Job); j.State != backup.JobSucceeded {
+		t.Fatalf("restore = %+v", j)
+	}
+	jobs, dumps := len(f.jobs(t)), len(f.rp.dumps())
+	f.rs.setRecipe("mysql")
+
+	for name, path := range map[string]string{
+		"replace": "/backups/service/db/" + id + "/restore", "undo": "/backups/service/db/undo-restore"} {
+		body := `{"mode":"replace"}`
+		if name == "undo" {
+			body = ""
+		}
+		rec := f.as(true, http.MethodPost, path, body)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "mysql") {
+			t.Errorf("%s = %d %s, want 422 saying what the service is", name, rec.Code, rec.Body)
+		}
+	}
+	if rec := f.as(true, http.MethodPost, "/backups/service/db/"+id+"/restore", `{"mode":"copy"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("copy = %d %s", rec.Code, rec.Body)
+	}
+	if n := len(f.jobs(t)); n != jobs || len(f.rp.dumps()) != dumps {
+		t.Errorf("a refused restore queued work: %d jobs, was %d", n, jobs)
 	}
 }

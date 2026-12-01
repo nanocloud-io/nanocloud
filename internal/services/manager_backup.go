@@ -24,6 +24,11 @@ var (
 	_ backup.Replacer = (*Manager)(nil)
 )
 
+// The recipes' database name limit is declared in backupspec.go, where this
+// package may not import backup; this fails to compile if the two part ways.
+var _ [backup.MaxDatabaseName - maxBackupDatabaseName]struct{}
+var _ [maxBackupDatabaseName - backup.MaxDatabaseName]struct{}
+
 // maxAnswer bounds what Free and Counts read from the guest: a couple of
 // numbers, so anything longer is not an answer.
 const maxAnswer = 256
@@ -261,13 +266,25 @@ func (m *Manager) restore(ctx context.Context, t backupTarget, what, text, db st
 }
 
 // RestoreCopy creates database intoDB from the dump on r, leaving the live
-// database alone. The caller owns dropping the copy.
+// database alone. The caller owns dropping the copy, except when intoDB was
+// there already: that is ErrCopyExists, and nothing was created or touched.
 func (m *Manager) RestoreCopy(ctx context.Context, name, intoDB string, r io.Reader) error {
 	t, err := m.target(ctx, name, "restored into", "")
 	if err != nil {
 		return err
 	}
-	return m.restore(ctx, t, "the test restore", t.spec.RestoreCopy, intoDB, r)
+	err = m.restore(ctx, t, "the test restore", t.spec.RestoreCopy, intoDB, r)
+	var exit *ExitError
+	if errors.As(err, &exit) && exit.Status == ExitCopyExists {
+		return fmt.Errorf("%w: %w", backup.ErrCopyExists, err)
+	}
+	return err
+}
+
+// Recipe reports which recipe the service was made from, such as "postgres".
+func (m *Manager) Recipe(name string) (string, error) {
+	inst, err := m.store.Get(name)
+	return inst.Recipe, err
 }
 
 // Restore replaces the service's live database with the dump on r. It does
@@ -276,7 +293,8 @@ func (m *Manager) RestoreCopy(ctx context.Context, name, intoDB string, r io.Rea
 //
 // Where the recipe swaps, a script that ends in failure has rolled back, so
 // the old database is still there; a lost connection says nothing of the
-// kind, and is returned as it is.
+// kind, and is returned as it is. So is a bash that a signal ended: it has no
+// status, and nothing says the swap had not got as far as the rename.
 func (m *Manager) Restore(ctx context.Context, name string, r io.Reader) error {
 	t, err := m.target(ctx, name, "restored", "")
 	if err != nil {
@@ -284,7 +302,7 @@ func (m *Manager) Restore(ctx context.Context, name string, r io.Reader) error {
 	}
 	err = m.restore(ctx, t, "the restore", t.spec.Restore, "", r)
 	var script *scriptError
-	if t.spec.Swap && errors.As(err, &script) {
+	if t.spec.Swap && errors.As(err, &script) && script.exit.Status > 0 {
 		return fmt.Errorf("%w: %w", backup.ErrNotReplaced, err)
 	}
 	return err

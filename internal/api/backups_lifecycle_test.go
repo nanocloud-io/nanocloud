@@ -556,3 +556,47 @@ func TestServiceBackupLifecycle_SecretsCanary(t *testing.T) {
 	c.Capture("events", b)
 	c.Check()
 }
+
+// A service made later under the same name is a different machine: it must
+// not inherit the last restore to undo or the last good backup of the old one,
+// though the old one's backups stay listed.
+func TestServiceDelete_ForgetsWhatANewServiceOfTheSameNameMustNotInherit(t *testing.T) {
+	f := lifecycleFixture(t)
+	f.backUpDirect(t, "db")
+	first := f.list(t, "db").Backups[0].ID
+	id, err := f.runner.Submit(backup.Request{Kind: "service", Subject: "db", Trigger: backup.TriggerManual, RestoreID: first,
+		Mode: backup.ModeReplace, Dest: f.mem, DestName: backup.ThisDisk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.finished(t, id); j.State != backup.JobSucceeded {
+		t.Fatalf("restore = %+v", j)
+	}
+	if f.list(t, "db").Undo == nil {
+		t.Fatal("the restore left nothing to undo, so this test proves nothing")
+	}
+	kept := len(f.list(t, "db").Backups)
+
+	if rec := f.as(true, http.MethodDelete, "/services/db", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+	}
+	l := f.list(t, "db")
+	if l.Undo != nil || len(l.Backups) != kept {
+		t.Fatalf("after the delete: undo %+v, %d backups, want none and %d", l.Undo, len(l.Backups), kept)
+	}
+	var ov struct {
+		Subjects []struct {
+			Name       string `json:"name"`
+			LastOKUnix int64  `json:"last_ok_unix"`
+			LastOKID   string `json:"last_ok_id"`
+		} `json:"subjects"`
+	}
+	if err := json.Unmarshal(f.as(false, http.MethodGet, "/backups", "").Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range ov.Subjects {
+		if s.Name == "db" && (s.LastOKUnix != 0 || s.LastOKID != "") {
+			t.Fatalf("the deleted service still has a last good backup: %+v", s)
+		}
+	}
+}

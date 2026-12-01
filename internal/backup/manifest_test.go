@@ -178,3 +178,25 @@ func TestManifest_DecodeRejectsUnsafeInput(t *testing.T) {
 func file(m map[string]any) map[string]any { return m["files"].([]any)[0].(map[string]any) }
 func spec(m map[string]any) map[string]any { return m["subject_spec"].(map[string]any) }
 func disk(m map[string]any) map[string]any { return spec(m)["disks"].([]any)[0].(map[string]any) }
+
+// Param is what a test needs to know of a recipe parameter. Production never
+// sanitises params here: the services package reduces them (Recipe.BackupParams)
+// before a dump's description reaches the runner.
+type Param struct {
+	ID       string
+	Secret   bool
+	Generate bool
+}
+
+// SanitizeParams returns the values of the recipe's params that are neither
+// secret nor generated. A value the recipe does not declare is dropped too,
+// since nothing says it is safe.
+func SanitizeParams(params []Param, values map[string]string) map[string]string {
+	out := make(map[string]string)
+	for _, p := range params {
+		if v, ok := values[p.ID]; ok && !p.Secret && !p.Generate {
+			out[p.ID] = v
+		}
+	}
+	return out
+}

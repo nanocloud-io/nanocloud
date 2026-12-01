@@ -17,7 +17,7 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/backup/backuptest"
 )
 
-const copyName = "app_restored_1202_ab12"
+const copyName = "app_restored_1202_ab12cd34ef56"
 
 // fakeReplacer stands in for the guest's live database. It keeps what it was
 // given, and check runs as the restore begins so a test can look at what
@@ -338,7 +338,7 @@ func TestRestore_WhatAFailedSwapSaysAboutTheOldDatabase(t *testing.T) {
 		wantEvent string
 	}{
 		"swap rolled back": {err: fmt.Errorf("%w: the restore failed (exit 1): boom", ErrNotReplaced), state: JobFailed,
-			want: "was not replaced", wantNot: "may have been changed", wantUndo: true, wantEvent: KindRestoreFailed},
+			want: "was not replaced", wantNot: "may have been changed", wantUndo: false, wantEvent: KindRestoreFailed},
 		"no swap, or a lost connection": {err: errors.New("the connection was lost"), state: JobFailed,
 			want: "may have been changed", wantNot: "was not replaced", wantUndo: true, wantEvent: KindRestoreFailed},
 		"restored with warnings": {err: fmt.Errorf("%w: file_fdw", ErrRestoredWithWarnings), state: JobSucceeded,
@@ -355,7 +355,8 @@ func TestRestore_WhatAFailedSwapSaysAboutTheOldDatabase(t *testing.T) {
 				!strings.Contains(j.Note, tc.wantNote) {
 				t.Fatalf("job = %+v", j)
 			}
-			// Undo is offered either way: it is how a half-done restore is mended.
+			// Undo is how a half-done restore is mended, so a restore that
+			// changed nothing leaves none.
 			if _, ok := g.undoRecord(); ok != tc.wantUndo {
 				t.Fatalf("undo record present = %v", ok)
 			}
@@ -489,8 +490,8 @@ func TestRestoreCopy_DropsWhatItStartedWhenItFails(t *testing.T) {
 func TestRestoreCopy_TheNameMustBeACopyOfThisBackupsDatabase(t *testing.T) {
 	g := newRestoreRig(t)
 	first := g.firstBackup()
-	for _, bad := range []string{"", "app", "app_restored_1202", "app_restored_1202_ab12;drop", "app_restored_1202_AB12",
-		"../app_restored_1202_ab12", strings.Repeat("a", 41) + "_restored_1202_ab12"} {
+	for _, bad := range []string{"", "app", "app_restored_1202", "app_restored_1202_ab12", "app_restored_1202_ab12cd34ef56;drop", "app_restored_1202_AB12CD34EF56",
+		"../app_restored_1202_ab12cd34ef56", strings.Repeat("a", MaxDatabaseName+1) + "_restored_1202_ab12cd34ef56"} {
 		req := g.request(ModeCopy, first.BackupID)
 		req.CopyName = bad
 		if _, err := g.r.Submit(req); err == nil {
@@ -500,7 +501,7 @@ func TestRestoreCopy_TheNameMustBeACopyOfThisBackupsDatabase(t *testing.T) {
 	// Well formed, but of some other database than the backup's.
 	rcalls := len(g.rs.log())
 	req := g.request(ModeCopy, first.BackupID)
-	req.CopyName = "other_restored_1202_ab12"
+	req.CopyName = "other_restored_1202_ab12cd34ef56"
 	jid, err := g.r.Submit(req)
 	if err != nil {
 		t.Fatal(err)
@@ -747,5 +748,151 @@ func TestBackup_IsStillRefusedWhileARetryWaits(t *testing.T) {
 	}
 	if g.pendingRetries() != 1 {
 		t.Fatal("a refused backup cancelled the retry")
+	}
+}
+
+// A MySQL restore run over a Postgres dump drops the database, creates it
+// empty and then fails to read the dump, so a backup is only ever put back
+// into the kind of service it came from, before anything runs.
+func TestRestore_RefusesABackupOfAnotherKindOfService(t *testing.T) {
+	for _, mode := range []string{ModeReplace, ModeCopy, ModeUndo} {
+		t.Run(mode, func(t *testing.T) {
+			g := newRestoreRig(t)
+			first := g.firstBackup()
+			calls, rcalls := len(g.log.all()), len(g.rs.log())
+			g.rs.recipe = "mysql"
+
+			j := g.restore(mode, first.BackupID)
+			if j.State != JobFailed || !strings.Contains(j.Error, "postgres") || !strings.Contains(j.Error, "mysql") {
+				t.Fatalf("job = %+v", j)
+			}
+			g.untouched(first, calls, rcalls)
+		})
+	}
+}
+
+// A restore that failed before it changed anything must not take away the
+// way back from the one before it.
+func TestRestore_AFailedSwapThatChangedNothingKeepsThePreviousUndoRecord(t *testing.T) {
+	g := newRestoreRig(t)
+	first := g.firstBackup()
+	notReplaced := fmt.Errorf("%w: the restore failed (exit 1): boom", ErrNotReplaced)
+
+	g.rp.fn = func(context.Context) error { return notReplaced }
+	if j := g.restore(ModeReplace, first.BackupID); j.State != JobFailed {
+		t.Fatalf("restore = %+v", j)
+	}
+	if rec, ok := g.undoRecord(); ok {
+		t.Fatalf("a restore that replaced nothing left an undo record: %+v", rec)
+	}
+
+	g.rp.fn = nil
+	if j := g.restore(ModeReplace, first.BackupID); j.State != JobSucceeded {
+		t.Fatalf("restore = %+v", j)
+	}
+	before, ok := g.undoRecord()
+	if !ok {
+		t.Fatal("a restore that worked left no undo record")
+	}
+	g.rp.fn = func(context.Context) error { return notReplaced }
+	if j := g.restore(ModeReplace, first.BackupID); j.State != JobFailed {
+		t.Fatalf("restore = %+v", j)
+	}
+	if after, _ := g.undoRecord(); after != before {
+		t.Fatalf("undo record after a failed restore = %+v, was %+v", after, before)
+	}
+}
+
+// What is already in the guest is not the job's to remove, so a copy that
+// already exists is reported and left alone.
+func TestRestoreCopy_NeverDropsACopyItDidNotCreate(t *testing.T) {
+	g := newRestoreRig(t)
+	first := g.firstBackup()
+	g.rs.restore = func(_ context.Context, db string, r io.Reader) error {
+		if db != copyName {
+			return nil
+		}
+		return fmt.Errorf("%w: %s", ErrCopyExists, db)
+	}
+	j := g.restore(ModeCopy, first.BackupID)
+	if j.State != JobFailed || !strings.Contains(j.Error, "already exists") {
+		t.Fatalf("job = %+v", j)
+	}
+	if slices.Contains(g.rs.log(), "drop:"+copyName) {
+		t.Fatalf("the existing copy was dropped: %v", g.rs.log())
+	}
+}
+
+func TestNewCopyName_IsNotLikelyToRepeat(t *testing.T) {
+	at := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	name := NewCopyName("app", at)
+	if !ValidCopyName(name) {
+		t.Fatalf("%q is not a valid copy name", name)
+	}
+	if suffix := name[strings.LastIndex(name, "_")+1:]; len(suffix) < 12 {
+		t.Fatalf("%q has %d random hex digits, want 48 bits of them", name, len(suffix))
+	}
+}
+
+// Every name made from a database name has to fit under the engines' 63-byte
+// identifier limit, and the checks on those names must agree with each other.
+func TestDatabaseNames_EveryLengthFitsEveryNameMadeFromIt(t *testing.T) {
+	at := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	for n := 1; n <= MaxDatabaseName+1; n++ {
+		db := strings.Repeat("a", n)
+		supported := n <= MaxDatabaseName
+		if got := scratchBase.MatchString(db); got != supported {
+			t.Errorf("length %d: scratchBase = %v, want %v", n, got, supported)
+		}
+		if !supported {
+			continue
+		}
+		if scratch := db + scratchSuffix; len(scratch) > 63 {
+			t.Errorf("length %d: scratch name is %d bytes", n, len(scratch))
+		}
+		if copied := NewCopyName(db, at); len(copied) > 63 || !ValidCopyName(copied) {
+			t.Errorf("length %d: copy name %q (%d bytes) is refused or too long", n, copied, len(copied))
+		}
+	}
+	if ValidCopyName(NewCopyName(strings.Repeat("a", MaxDatabaseName+1), at)) {
+		t.Error("a copy of a database with too long a name was accepted")
+	}
+}
+
+// A swap that is still running when the daemon is told to stop is not cut
+// off, but nothing waits for it for as long as a dump may run.
+func TestRunner_ShutdownDoesNotWaitForeverForASwap(t *testing.T) {
+	g := newRestoreRig(t, func(c *Config) { c.ShutdownWait = 20 * time.Millisecond })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ran := make(chan struct{})
+	go func() { g.r.Run(ctx); close(ran) }()
+	first := g.wait(g.submit("service", "db", 0))
+	if first.State != JobSucceeded {
+		t.Fatalf("first backup = %+v", first)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	g.rp.fn = func(context.Context) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	jid, err := g.r.Submit(g.request(ModeReplace, first.BackupID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	cancel()
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run is still waiting for a swap it cannot cancel")
+	}
+	letGo()
+	if j := g.wait(jid); j.State != JobSucceeded {
+		t.Fatalf("the swap was cut off: %+v", j)
 	}
 }

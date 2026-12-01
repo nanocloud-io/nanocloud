@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"sort"
 	"time"
@@ -29,14 +28,15 @@ func (s *Server) isSession(r *http.Request) bool {
 	return err == nil && kind == auth.KindSession
 }
 
-// dropPolicy removes the schedule of a subject that was just deleted. The
-// delete is done by now, so this only logs when it cannot finish.
+// dropPolicy forgets a subject that was just deleted: its schedule, its
+// status and its undo, though not its backups. The delete is done by now, so
+// this only logs when it cannot finish.
 func (s *Server) dropPolicy(kind, name string) {
 	if s.backups == nil {
 		return
 	}
-	if err := s.backups.RemovePolicy(kind, name); err != nil && !errors.Is(err, backup.ErrPolicyUnknown) {
-		s.logBackup("backups: the schedule of deleted %s %q was not removed: %v", kind, name, err)
+	if err := s.backups.Forget(kind, name); err != nil {
+		s.logBackup("backups: what is held of deleted %s %q was not forgotten: %v", kind, name, err)
 	}
 }
 

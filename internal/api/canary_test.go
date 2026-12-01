@@ -41,6 +41,13 @@ func (w *flaky) RemovePolicy(kind, name string) error {
 	return w.Desk.RemovePolicy(kind, name)
 }
 
+func (w *flaky) Forget(kind, name string) error {
+	if w.removeErr != nil {
+		return w.removeErr
+	}
+	return w.Desk.Forget(kind, name)
+}
+
 func (w *flaky) SetPolicy(kind, name string, p backup.Policy) (backup.PolicyView, error) {
 	if w.setErr != nil {
 		return backup.PolicyView{}, w.setErr
@@ -294,7 +301,7 @@ func (r *canaryRun) settle() {
 		}
 		for _, text := range []string{rec.Backup.Dump, rec.Backup.Restore, rec.Backup.RestoreCopy, rec.Backup.DropCopy,
 			rec.Backup.Count, rec.Backup.Free, rec.Backup.Includes, rec.Backup.Excludes} {
-			cmd, err := rec.RenderBackup(text, r.params, "app_restored_1202_ab12")
+			cmd, err := rec.RenderBackup(text, r.params, "app_restored_1202_ab12cd34ef56")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -459,7 +466,7 @@ func TestSecretsCanary(t *testing.T) {
 	// or the scrubbing above was never tried.
 	for _, line := range []string{"was not saved: destination said: credential [redacted] refused",
 		"backups: destination said: credential [redacted] refused",
-		"was not removed: destination said: credential [redacted] refused",
+		"was not forgotten: destination said: credential [redacted] refused",
 		"deleting the backups of deleted service \"db2\": destination said: credential [redacted] refused"} {
 		if !strings.Contains(logged.String(), line) {
 			t.Errorf("the log does not hold %q:\n%s", line, logged)

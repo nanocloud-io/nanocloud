@@ -25,6 +25,9 @@ const workers = 1
 
 const (
 	cleanupTimeout = time.Minute
+	// ShutdownWait is how long Run waits, once told to stop, for a restore
+	// that is replacing a database and so cannot be cancelled.
+	ShutdownWait = 2 * time.Minute
 	// keepJobs is how many finished jobs Jobs still reports.
 	keepJobs = 50
 )
@@ -53,6 +56,16 @@ type Config struct {
 	// Timeout replaces DumpTimeout, and DrillTimeout replaces its namesake, for tests.
 	Timeout      time.Duration
 	DrillTimeout time.Duration
+	// StagingSpace reports the free and total bytes of the filesystem staging
+	// lives on, and StagingReserve how much of it must stay free; nil asks the
+	// host and keeps the destination folder's reserve. StageCheckEvery is how
+	// many staged bytes pass between two looks at it, and ShutdownWait how long
+	// Run waits for a job that cannot be cut off; zero means the defaults. All
+	// four are for tests.
+	StagingSpace    func() (free, total int64, err error)
+	StagingReserve  func(total int64) int64
+	StageCheckEvery int64
+	ShutdownWait    time.Duration
 	// RetryDelays are the waits before each retry of a scheduled run; nil
 	// means 30 minutes, then 2 hours.
 	RetryDelays []time.Duration
@@ -258,7 +271,9 @@ func (r *Runner) wake() {
 }
 
 // Run works through the queue until ctx is done, then returns once the job in
-// progress has been aborted and cleaned up.
+// progress has been aborted and cleaned up. A swap that is already running is
+// not cut off, so Run stops waiting for it after ShutdownWait: the daemon must
+// be able to stop, and the next start finds the job's in-flight record.
 func (r *Runner) Run(ctx context.Context) {
 	defer context.AfterFunc(ctx, r.wake)()
 	var wg sync.WaitGroup
@@ -271,7 +286,24 @@ func (r *Runner) Run(ctx context.Context) {
 			}
 		})
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return
+	case <-ctx.Done():
+	}
+	wait := r.cfg.ShutdownWait
+	if wait == 0 {
+		wait = ShutdownWait
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		r.logf("backup: stopped waiting after %s for a job that cannot be cut off; its restore may still be running", wait)
+	}
 }
 
 // next blocks for the job that should run next and marks it running; nil
@@ -496,7 +528,12 @@ func (r *Runner) runService(j *job) (err error) {
 	if err != nil {
 		return err
 	}
-	hw := NewHashingWriter(progress{f, j})
+	guard, err := r.guardStaging(dir, 0)
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	guard.w = f
+	hw := NewHashingWriter(progress{guard, j})
 	info, derr := r.cfg.Dumper.Dump(ctx, j.Subject, hw)
 	if err = errors.Join(derr, f.Close()); err != nil {
 		return fmt.Errorf("dump: %w", err)

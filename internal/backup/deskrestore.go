@@ -86,6 +86,9 @@ func (d *Desk) Restore(ctx context.Context, kind, name, id, mode string) (Restor
 	if err != nil {
 		return RestoreStarted{}, err
 	}
+	if kerr := checkKind(d.r.cfg.Restorer, name, m); kerr != nil {
+		return RestoreStarted{}, PolicyRefused{Reason: kerr.Error()}
+	}
 	req := Request{Kind: kind, Subject: name, Trigger: TriggerManual, RestoreID: id, Mode: mode,
 		Dest: dest, DestName: destName, IfIdle: true}
 	if mode == ModeCopy {
@@ -121,15 +124,19 @@ func (d *Desk) UndoRestore(ctx context.Context, kind, name string) (string, erro
 	}
 	ctx, cancel := d.bound(ctx)
 	defer cancel()
+	var m Manifest
 	dest, err := d.Get(rec.Destination)
 	if err == nil {
-		_, err = readSigned(ctx, dest, publicKey(st), d.cfg.Store.BoxID(), kind, name, rec.BackupID)
+		m, err = readSigned(ctx, dest, publicKey(st), d.cfg.Store.BoxID(), kind, name, rec.BackupID)
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	if err != nil {
 		return "", PolicyRefused{Reason: undoGoneText}
+	}
+	if kerr := checkKind(d.r.cfg.Restorer, name, m); kerr != nil {
+		return "", PolicyRefused{Reason: kerr.Error()}
 	}
 	return d.r.Submit(Request{Kind: kind, Subject: name, Trigger: TriggerManual, RestoreID: rec.BackupID, Mode: ModeUndo,
 		Dest: dest, DestName: rec.Destination, IfIdle: true})

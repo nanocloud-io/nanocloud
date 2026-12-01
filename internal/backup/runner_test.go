@@ -573,3 +573,145 @@ func TestRunner_RefusesDestinationsThatNeedEncryption(t *testing.T) {
 		t.Fatal("a plaintext backup was accepted for a non-local destination")
 	}
 }
+
+// staged is the reserve the host keeps free, as the folder destination
+// computes it for a small disk, and the rest of what StagingSpace may report.
+const stagedReserve = 5 << 30
+
+// A guest chooses how much it dumps, and staging shares a disk with the VMs.
+func TestRunner_ADumpThatOutgrowsTheHostIsStopped(t *testing.T) {
+	var written atomic.Int64
+	g := newRig(t, func(_ context.Context, _ string, w io.Writer) (DumpInfo, error) {
+		chunk := make([]byte, 64<<10)
+		// Ends by itself so that a missing cap fails the test instead of hanging it.
+		for written.Load() < 64<<20 {
+			n, err := w.Write(chunk)
+			written.Add(int64(n))
+			if err != nil {
+				return DumpInfo{}, err
+			}
+		}
+		return okInfo(), nil
+	}, func(c *Config) {
+		c.StagingSpace = func() (int64, int64, error) { return stagedReserve + 1<<20, 100 << 30, nil }
+	})
+	id := g.submit("service", "db", 0)
+	g.start()
+	if j := g.wait(id); j.State != JobFailed || !strings.Contains(j.Error, "room") {
+		t.Fatalf("job = %s %q, want it stopped for lack of room", j.State, j.Error)
+	}
+	if n := written.Load(); n > 2<<20 {
+		t.Fatalf("%d bytes were staged with 1 MiB of room", n)
+	}
+	g.nothingLeft("db")
+}
+
+// The room is also looked at while the dump runs: another job, or a guest's
+// own disk image growing, may take it after the first look.
+func TestRunner_ADumpIsStoppedWhenTheHostRunsOutOfRoomMidway(t *testing.T) {
+	var free, written atomic.Int64
+	free.Store(100 << 30)
+	g := newRig(t, func(_ context.Context, _ string, w io.Writer) (DumpInfo, error) {
+		chunk := make([]byte, 64<<10)
+		for written.Load() < 64<<20 {
+			n, err := w.Write(chunk)
+			if written.Add(int64(n)) >= 3<<20 {
+				free.Store(1 << 30)
+			}
+			if err != nil {
+				return DumpInfo{}, err
+			}
+		}
+		return okInfo(), nil
+	}, func(c *Config) {
+		c.StageCheckEvery = 1 << 20
+		c.StagingSpace = func() (int64, int64, error) { return free.Load(), 100 << 30, nil }
+	})
+	id := g.submit("service", "db", 0)
+	g.start()
+	if j := g.wait(id); j.State != JobFailed || !strings.Contains(j.Error, "space") {
+		t.Fatalf("job = %s %q, want it stopped for lack of space", j.State, j.Error)
+	}
+	if n := written.Load(); n > 8<<20 {
+		t.Fatalf("%d bytes were staged after the room ran out", n)
+	}
+	g.nothingLeft("db")
+}
+
+// What a restore fetches is bounded by what the manifest says, but a backup
+// bigger than the host can stage must not be started either.
+func TestRestore_AFetchThatCannotBeStagedIsRefused(t *testing.T) {
+	var room atomic.Int64
+	room.Store(1 << 40)
+	g := newRestoreRig(t, func(c *Config) {
+		c.StagingSpace = func() (int64, int64, error) { return room.Load(), 100 << 30, nil }
+	})
+	first := g.firstBackup()
+	calls, rcalls := len(g.log.all()), len(g.rs.log())
+	room.Store(stagedReserve + 10) // the dump is longer than that
+	for _, mode := range []string{ModeReplace, ModeCopy} {
+		j := g.restore(mode, first.BackupID)
+		if j.State != JobFailed || !strings.Contains(j.Error, "room") {
+			t.Fatalf("%s: job = %+v", mode, j)
+		}
+		g.untouched(first, calls, rcalls)
+	}
+}
+
+// The room is looked at again while a restore stages its dump, as it is for a
+// backup: the first look can be right and the disk full a moment later.
+func TestRestore_AFetchIsStoppedWhenTheHostRunsOutOfRoomMidway(t *testing.T) {
+	var armed atomic.Bool
+	var looks atomic.Int64
+	g := newRestoreRig(t, func(c *Config) {
+		c.StageCheckEvery = 1
+		c.StagingSpace = func() (int64, int64, error) {
+			if armed.Load() && looks.Add(1) > 1 {
+				return 1 << 30, 100 << 30, nil // under the reserve
+			}
+			return 100 << 30, 100 << 30, nil
+		}
+	})
+	first := g.firstBackup()
+	armed.Store(true)
+	calls, rcalls := len(g.log.all()), len(g.rs.log())
+	for _, mode := range []string{ModeReplace, ModeCopy} {
+		looks.Store(0)
+		j := g.restore(mode, first.BackupID)
+		if j.State != JobFailed || !strings.Contains(j.Error, "space") {
+			t.Fatalf("%s: job = %+v, want it stopped for lack of space", mode, j)
+		}
+		g.untouched(first, calls, rcalls)
+	}
+}
+
+// The runner's last look at a manifest only knows the secrets backups.json
+// holds. A service's own password reaches it only if the dumper let it
+// through, and keeping it out is the services manager's job, not the runner's.
+func TestRunner_ManifestTripwireOnlySeesWhatTheStoreHolds(t *testing.T) {
+	const known, unknown = "store_held_secret_1", "service_only_secret_2"
+	for name, tc := range map[string]struct {
+		leak string
+		want JobState
+	}{"a key the store holds": {known, JobFailed}, "a secret only the service knows": {unknown, JobSucceeded}} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, func(_ context.Context, _ string, w io.Writer) (DumpInfo, error) {
+				_, _ = io.WriteString(w, payload)
+				info := okInfo()
+				info.Spec.Params = map[string]string{"database": tc.leak}
+				return info, nil
+			})
+			if err := g.store.Update(func(st *State) error {
+				st.Keys = map[string]secret{"key": secret(known)}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			id := g.submit("service", "db", 0)
+			g.start()
+			if j := g.wait(id); j.State != tc.want {
+				t.Fatalf("job = %s %q, want %s", j.State, j.Error, tc.want)
+			}
+		})
+	}
+}

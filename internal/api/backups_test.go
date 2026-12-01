@@ -199,7 +199,7 @@ var destRoutes = []destRoute{
 	{http.MethodPost, "/backups/vm/x/" + someID + "/restore", `{"mode":"replace"}`, false},
 	{http.MethodPost, "/backups/service/x/undo-restore", "", false},
 	{http.MethodPost, "/backups/vm/x/undo-restore", "", false},
-	{http.MethodDelete, "/backups/service/x/copies/app_restored_1202_ab12", "", true},
+	{http.MethodDelete, "/backups/service/x/copies/app_restored_1202_ab12cd34ef56", "", true},
 }
 
 const someID = "20261202T040000Z-ab12"

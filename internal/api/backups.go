@@ -25,6 +25,7 @@ type Backups interface {
 	Policies() ([]backup.PolicyView, error)
 	SetPolicy(kind, name string, p backup.Policy) (backup.PolicyView, error)
 	RemovePolicy(kind, name string) error
+	Forget(kind, name string) error
 	CheckPolicy(kind, name string, p backup.Policy) error
 	PausePolicy(kind, name string, paused bool) (backup.PolicyView, error)
 	Subjects(ctx context.Context, known []backup.SubjectRef) ([]backup.SubjectView, error)

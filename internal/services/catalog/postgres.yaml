@@ -10,7 +10,7 @@ sizes:
   - {id: medium, label: Medium, vcpus: 2, memory_mb: 2048, disk_gb: 20, default: true}
   - {id: large, label: Large, vcpus: 4, memory_mb: 8192, disk_gb: 40}
 params:
-  - {id: database, label: Database, default: app, pattern: '^[a-z_][a-z0-9_]{0,62}$', hint: "lowercase letters, digits and _"}
+  - {id: database, label: Database, default: app, pattern: '^[a-z_][a-z0-9_]{0,35}$', hint: "lowercase letters, digits and _"}
   - {id: user, label: User, default: app, pattern: '^[a-z_][a-z0-9_]{0,62}$', hint: "lowercase letters, digits and _"}
   - {id: password, label: Password, generate: 24, secret: true}
 ports: [5432]
@@ -60,6 +60,9 @@ backup:
   # copy needs -O or the restore cannot create anything in it.
   restore_copy: |
     pg() { sudo -n runuser -u postgres -- "$@"; }
+    # A name that is taken is not this restore's to build over, or to drop if it fails.
+    there=$(pg psql -X -tA -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '{{.db}}'") || exit
+    [ -z "$there" ] || { echo "a database named {{.db}} already exists" >&2; exit 4; }
     pg createdb -O {{.user}} {{.db}} || exit
     err=$(pg pg_restore --no-owner --no-privileges --role={{.user}} --dbname={{.db}} 2>&1)
     rc=$?

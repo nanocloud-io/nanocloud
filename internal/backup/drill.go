@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -25,10 +26,14 @@ const (
 	verifyFile = "verify.json"
 )
 
+// MaxDatabaseName is the longest database name a backup supports: the longest
+// that leaves a copy's name (see NewCopyName) under both engines' 63-byte
+// identifier limit. The recipes' own name patterns may admit no more.
+const MaxDatabaseName = 36
+
 // scratchBase is what the database name must look like before a scratch name
-// is built from it: the name reaches a guest script, and the suffix has to
-// leave room under both engines' 63-byte identifier limit.
-var scratchBase = regexp.MustCompile(`^[A-Za-z0-9_]{1,40}$`)
+// is built from it: the name reaches a guest script.
+var scratchBase = regexp.MustCompile(`^[A-Za-z0-9_]{1,` + strconv.Itoa(MaxDatabaseName) + `}$`)
 
 // ErrRestoredWithWarnings is what RestoreCopy returns, wrapped, when the data
 // went in but something optional (an extension only a superuser may create)
@@ -38,6 +43,8 @@ var ErrRestoredWithWarnings = errors.New("restored with warnings")
 // Restorer is how the runner proves a dump restores. Like Dumper it is
 // satisfied by an adapter around the services manager.
 type Restorer interface {
+	// Recipe says what kind of service this is, such as "postgres".
+	Recipe(service string) (string, error)
 	// Free reports the guest's free space and the database's size, in bytes,
 	// so a drill that would fill the guest's disk can be skipped.
 	Free(ctx context.Context, service string) (guestFree, dbSize int64, err error)

@@ -20,7 +20,7 @@ type DumpInfo struct {
 	// File is the dump's name in the backup, such as dump.pgdump. The runner
 	// checks it against the allowlist before it names anything with it.
 	File string
-	// Spec must already be reduced to non-secret params (SanitizeParams); the
+	// Spec must already be reduced to non-secret params (services.Recipe.BackupParams); the
 	// runner has no way to tell which params are secret.
 	Spec     ServiceSpec
 	Counts   *Counts

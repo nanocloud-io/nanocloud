@@ -140,6 +140,20 @@ func (c *Catalog) RemovePolicy(kind, name string) error {
 	})
 }
 
+// Forget drops what the box holds about a subject that was deleted, other than
+// its backups: the schedule, how its last runs went, and the restore to undo.
+// A subject made later under the same name is a different machine and must not
+// inherit them.
+func (c *Catalog) Forget(kind, name string) error {
+	key := kind + "/" + name
+	return c.cfg.Store.Update(func(st *State) error {
+		delete(st.Policies, key)
+		delete(st.Status, key)
+		delete(st.Undo, key)
+		return nil
+	})
+}
+
 // PausePolicy pauses or resumes a subject's schedule without touching the rest of it.
 func (c *Catalog) PausePolicy(kind, name string, paused bool) (PolicyView, error) {
 	key := kind + "/" + name

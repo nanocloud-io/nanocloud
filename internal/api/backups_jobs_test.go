@@ -117,6 +117,23 @@ type fakeRestorer struct {
 	mu      sync.Mutex
 	copies  []string
 	dropped []string
+	// recipe is what every service reads as; empty means postgres.
+	recipe string
+}
+
+func (f *fakeRestorer) Recipe(string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.recipe == "" {
+		return "postgres", nil
+	}
+	return f.recipe, nil
+}
+
+func (f *fakeRestorer) setRecipe(r string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recipe = r
 }
 
 func (f *fakeRestorer) Free(_ context.Context, service string) (int64, int64, error) {

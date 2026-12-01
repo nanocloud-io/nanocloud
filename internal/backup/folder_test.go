@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -623,5 +624,67 @@ func TestRunTest_LeavesNothingThatListsOrSweeps(t *testing.T) {
 	}
 	if n, err := f.Sweep(ctx, tBox); err != nil || n != 0 {
 		t.Errorf("sweeping after a test removed %d (%v)", n, err)
+	}
+}
+
+// plantBackups writes n finished-looking backups of one service straight to
+// disk, which is much faster than n Puts.
+func plantBackups(t *testing.T, root string, n int) {
+	t.Helper()
+	for i := range n {
+		dir := filepath.Join(root, "nanocloud", tBox, "service", "db", fmt.Sprintf("20261202T040000Z-%04x", i))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// dyingCtx reports itself cancelled after Err has been asked after times.
+type dyingCtx struct {
+	context.Context
+	after int64
+	asked atomic.Int64
+}
+
+func (c *dyingCtx) Err() error {
+	if c.asked.Add(1) > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A listing is bounded by its context, or the desk's 20 seconds bound
+// nothing on a share with a great many files or one that hangs.
+func TestFolder_ListStopsWhenItsContextEnds(t *testing.T) {
+	f, root := newTestFolder(t)
+	plantBackups(t, root, 500)
+	p, err := NewPrefix(tBox, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &dyingCtx{Context: context.Background(), after: 20}
+	if objs, err := f.List(ctx, p); !errors.Is(err, context.Canceled) {
+		t.Fatalf("List listed %d objects, err %v; want it to stop with the context's error", len(objs), err)
+	}
+}
+
+func TestFolder_ListStopsAtItsCapAndSaysSo(t *testing.T) {
+	f, root := newTestFolder(t)
+	f.maxList = 10
+	plantBackups(t, root, 30)
+	p, err := NewPrefix(tBox, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := f.List(context.Background(), p)
+	if !errors.Is(err, ErrTruncated) || len(objs) != 10 {
+		t.Fatalf("listed %d objects, err %v; want 10 and ErrTruncated", len(objs), err)
+	}
+	f.maxList = 30
+	if objs, err = f.List(context.Background(), p); err != nil || len(objs) != 30 {
+		t.Fatalf("a listing of exactly the cap: %d objects, err %v", len(objs), err)
 	}
 }

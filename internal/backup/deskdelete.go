@@ -4,6 +4,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -46,7 +47,11 @@ func (d *Desk) DeleteSubject(ctx context.Context, kind, name string) (DeleteResu
 	names, dests := d.destinations()
 	for _, n := range names {
 		objs, lerr := dests[n].List(ctx, prefix)
-		if lerr != nil {
+		// A listing that was cut short is deleted as far as it goes and the
+		// destination is reported as left, so the rest is deleted next time
+		// and the subject's records are not dropped while backups remain.
+		cut := errors.Is(lerr, ErrTruncated)
+		if lerr != nil && !cut {
 			res.Left = append(res.Left, n)
 			continue
 		}
@@ -56,7 +61,7 @@ func (d *Desk) DeleteSubject(ctx context.Context, kind, name string) (DeleteResu
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		failed := false
+		failed := cut
 		for _, id := range ids {
 			if derr := deleteBackup(ctx, dests[n], files[id]); derr != nil {
 				failed = true

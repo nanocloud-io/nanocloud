@@ -7,7 +7,7 @@ import (
 	"github.com/nanocloud-io/nanocloud/internal/services"
 )
 
-const copyOf = "app_restored_1202_ab12"
+const copyOf = "app_restored_1202_ab12cd34ef56"
 
 // The service page already offers the connection string behind a reveal; what
 // is shown after a restore must be something that can be pasted into a shell

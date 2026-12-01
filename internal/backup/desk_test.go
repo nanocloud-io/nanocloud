@@ -5,6 +5,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -350,5 +351,130 @@ func TestDesk_Cancel(t *testing.T) {
 	}
 	if err = d.Cancel("j-00000000"); !errors.Is(err, ErrNoJob) {
 		t.Fatalf("cancelling an unknown job = %v", err)
+	}
+}
+
+// capped hands back what it read of a listing and says there was more.
+type capped struct {
+	Destination
+	keep int
+}
+
+func (c capped) List(ctx context.Context, p ObjectPrefix) ([]Object, error) {
+	objs, err := c.Destination.List(ctx, p)
+	if err != nil || len(objs) <= c.keep {
+		return objs, err
+	}
+	return objs[:c.keep], ErrTruncated
+}
+
+func (g *rig) deskOver(t *testing.T, d Destination) *Desk {
+	t.Helper()
+	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: d, ThisDiskPath: "/var/lib/nano-cloud/backups"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk, err := NewDesk(DeskConfig{Catalog: cat, Runner: g.r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return desk
+}
+
+func TestDesk_ADestinationListingThatWasCutShortIsSaidSo(t *testing.T) {
+	g := newRig(t, okDump)
+	g.runDB()
+	g.seed("db", "20261201T040000Z-aaaa", "schedule", goodVerify())
+	g.seed("db", "20261130T040000Z-bbbb", "schedule", goodVerify())
+	d := g.deskOver(t, capped{g.mem, 4})
+
+	l, err := d.BackupsOf(context.Background(), "service", "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !l.Truncated || len(l.Unreachable) != 0 || len(l.Backups) == 0 {
+		t.Fatalf("list = %d backups, truncated %v, unreachable %v; the destination is readable, only long", len(l.Backups), l.Truncated, l.Unreachable)
+	}
+}
+
+// Deleting what a cut-short listing showed must not read as deleting it all.
+func TestDesk_DeleteSubject_AListingCutShortLeavesTheRestForNextTime(t *testing.T) {
+	g := newRig(t, okDump)
+	g.runDB()
+	g.seed("db", "20261201T040000Z-aaaa", "schedule", goodVerify())
+	g.seed("db", "20261130T040000Z-bbbb", "schedule", goodVerify())
+	total := len(g.objectsOf("db"))
+	d := g.deskOver(t, capped{g.mem, 4})
+
+	res, err := d.DeleteSubject(context.Background(), "service", "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Left) != 1 {
+		t.Fatalf("result = %+v: backups beyond the listing remain", res)
+	}
+	if left := len(g.objectsOf("db")); left == 0 || left >= total {
+		t.Fatalf("%d of %d objects remain, want some deleted and some left", left, total)
+	}
+	if _, ok := g.status2("db"); !ok {
+		t.Error("the subject's records went while its backups remain")
+	}
+}
+
+func (g *rig) status2(subject string) (json.RawMessage, bool) {
+	g.t.Helper()
+	st, err := g.store.Load()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	raw, ok := st.Status["service/"+subject]
+	return raw, ok
+}
+
+// The desk tells someone asking at once, rather than queueing a job that is
+// bound to fail, when a backup is of another kind of service.
+func TestDesk_RestoreRefusesABackupOfAnotherKindOfService(t *testing.T) {
+	g := newRestoreRig(t)
+	first := g.firstBackup()
+	d := g.desk(t)
+	g.rs.recipe = "mysql"
+
+	for _, mode := range []string{ModeReplace, ModeCopy} {
+		_, err := d.Restore(context.Background(), "service", "db", first.BackupID, mode)
+		var refused PolicyRefused
+		if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "mysql") {
+			t.Fatalf("%s: err = %v, want a refusal that says what the service is", mode, err)
+		}
+	}
+	if n := len(g.r.Jobs()); n != 1 {
+		t.Fatalf("a refused restore queued a job: %d jobs", n)
+	}
+}
+
+func TestDesk_UndoRestoreRefusesABackupOfAnotherKindOfService(t *testing.T) {
+	g := newRestoreRig(t)
+	first := g.firstBackup()
+	if j := g.restore(ModeReplace, first.BackupID); j.State != JobSucceeded {
+		t.Fatalf("restore = %+v", j)
+	}
+	jobs := len(g.r.Jobs())
+	// The rig's runner calls its destination "disk"; the desk's catalog, "this-disk".
+	if err := g.store.Update(func(st *State) error {
+		rec := st.Undo["service/db"]
+		rec.Destination = ThisDisk
+		st.Undo["service/db"] = rec
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.rs.recipe = "mysql"
+
+	_, err := g.desk(t).UndoRestore(context.Background(), "service", "db")
+	var refused PolicyRefused
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "mysql") {
+		t.Fatalf("err = %v, want a refusal that says what the service is", err)
+	}
+	if n := len(g.r.Jobs()); n != jobs {
+		t.Fatalf("a refused undo queued a job")
 	}
 }
