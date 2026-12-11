@@ -84,7 +84,7 @@ func TestDesk_DeleteSubject_TheManifestGoesFirst(t *testing.T) {
 		t.Fatal(j.Error)
 	}
 	od := &orderDest{Destination: g.mem}
-	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: od, ThisDiskPath: "/var/lib/nano-cloud/backups"})
+	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: od, Now: g.clk.now, ThisDiskPath: "/var/lib/nano-cloud/backups"})
 	if err != nil {
 		t.Fatal(err)
 	}

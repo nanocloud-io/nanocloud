@@ -18,7 +18,7 @@ import (
 
 func (g *rig) desk(t *testing.T, mod ...func(*DeskConfig)) *Desk {
 	t.Helper()
-	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: g.mem, ThisDiskPath: "/var/lib/nano-cloud/backups"})
+	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: g.mem, Now: g.clk.now, ThisDiskPath: "/var/lib/nano-cloud/backups"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func (c capped) List(ctx context.Context, p ObjectPrefix) ([]Object, error) {
 
 func (g *rig) deskOver(t *testing.T, d Destination) *Desk {
 	t.Helper()
-	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: d, ThisDiskPath: "/var/lib/nano-cloud/backups"})
+	cat, err := NewCatalog(CatalogConfig{Store: g.store, ThisDisk: d, Now: g.clk.now, ThisDiskPath: "/var/lib/nano-cloud/backups"})
 	if err != nil {
 		t.Fatal(err)
 	}
