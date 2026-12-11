@@ -461,14 +461,16 @@ func TestSecretsCanary(t *testing.T) {
 	r.call("settings", true, http.MethodPatch, "/settings", `{"self_healing":true}`)
 	r.call("read settings", false, http.MethodGet, "/settings", "")
 
-	t.Run("a service is created and deleted", func(t *testing.T) { canaryLifecycle(t, c) })
-	// Both lines quote a destination's words; they must have been written,
+	// ran stays false when the subtest skips for want of libvirt.
+	ran := false
+	t.Run("a service is created and deleted", func(t *testing.T) { canaryLifecycle(t, c); ran = true })
+	// These lines quote a destination's words; they must have been written,
 	// or the scrubbing above was never tried.
 	for _, line := range []string{"was not saved: destination said: credential [redacted] refused",
 		"backups: destination said: credential [redacted] refused",
 		"was not forgotten: destination said: credential [redacted] refused",
 		"deleting the backups of deleted service \"db2\": destination said: credential [redacted] refused"} {
-		if !strings.Contains(logged.String(), line) {
+		if ran && !strings.Contains(logged.String(), line) {
 			t.Errorf("the log does not hold %q:\n%s", line, logged)
 		}
 	}

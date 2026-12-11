@@ -74,6 +74,9 @@ type FolderSpec struct {
 	// Probe reports what is known of a directory's disk; nil asks the host.
 	// Tests set it so the result does not depend on the machine.
 	Probe func(dir string) Evidence
+	// BuiltIn marks This disk, which is local by definition: it sits beside
+	// the VM disks, so encrypting it protects nothing. Only its level is measured.
+	BuiltIn bool
 }
 
 // Folder is a Destination that keeps backups as plain files below a
@@ -142,7 +145,9 @@ func NewFolder(s FolderSpec) (*Folder, error) {
 		probe = gatherEvidence
 	}
 	place := Place(probe(s.Root), sourceDevs(probe, s.Pools, s.StateDir))
-	if place.NonLocal {
+	if s.BuiltIn {
+		place.NonLocal = false
+	} else if place.NonLocal {
 		return nil, ErrNonLocalFolder
 	}
 	f := &Folder{root: s.Root, dev: s.Dev, place: place, fsync: syncDir, reserve: defaultReserve, checkEvery: checkEvery}

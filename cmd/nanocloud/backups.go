@@ -72,7 +72,7 @@ func newBackups(d backupDeps) *backupSystem {
 	if d.Pools != nil {
 		pools = d.Pools()
 	}
-	folder, err := backup.NewFolder(backup.FolderSpec{Root: root, Dev: dev, Pools: pools, StateDir: stateDir, Probe: d.Probe})
+	folder, err := backup.NewFolder(backup.FolderSpec{Root: root, Dev: dev, Pools: pools, StateDir: stateDir, Probe: d.Probe, BuiltIn: true})
 	if err != nil {
 		return off(err)
 	}

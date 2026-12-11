@@ -415,6 +415,16 @@ func TestFolder_RefusesNonLocalBeforeEncryption(t *testing.T) {
 	}
 }
 
+// This disk is local whatever its device looks like: a cloud VM's disk sits
+// on a bus the classifier does not know (Hyper-V's VMBus), and refusing it
+// left backups off on every such host.
+func TestFolder_BuiltInIsLocalOnAnUnknownDisk(t *testing.T) {
+	f, err := NewFolder(FolderSpec{Root: t.TempDir(), BuiltIn: true, Probe: func(string) Evidence { return Evidence{} }})
+	if err != nil || f.Locate().NonLocal {
+		t.Fatalf("NewFolder = %+v, %v; want a local folder", f, err)
+	}
+}
+
 // Locate reports what was computed from the disks, not a fixed claim.
 func TestFolder_LocateReportsPlacement(t *testing.T) {
 	root, pool := t.TempDir(), t.TempDir()

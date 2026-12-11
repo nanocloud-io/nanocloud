@@ -3,8 +3,8 @@ import { signIn } from './auth';
 
 let api: Record<string, string>;
 
-// A Mac classifies every folder as one that can leave the box, so the daemon
-// refuses This disk and switches backups off. These run on Linux, in CI.
+// A Mac classifies every added folder as one that can leave the box, so the
+// folder spec cannot pass there. These run on Linux, in CI.
 test.skip(process.platform === 'darwin', 'backups are off on a Mac: its folders all read as non-local');
 
 test.beforeEach(async ({ context }) => {
