@@ -8,6 +8,7 @@ export type Route =
   | { view: 'dashboard' }
   | { view: 'services' }
   | { view: 'images' }
+  | { view: 'backups' }
   | { view: 'settings'; section?: string }
   | { view: 'detail'; vm: string }
   | { view: 'service'; service: string };
@@ -30,6 +31,8 @@ export function parseHash(hash: string): Route {
       return name ? { view: 'service', service: name } : { view: 'services' };
     case 'images':
       return { view: 'images' };
+    case 'backups':
+      return { view: 'backups' };
     case 'settings':
       return name ? { view: 'settings', section: name } : { view: 'settings' };
     default:
@@ -49,6 +52,8 @@ export function formatRoute(r: Route): string {
       return `#/services/${encodeURIComponent(r.service)}`;
     case 'images':
       return '#/images';
+    case 'backups':
+      return '#/backups';
     case 'settings':
       return r.section ? `#/settings/${encodeURIComponent(r.section)}` : '#/settings';
   }
@@ -59,6 +64,7 @@ export function routeForView(v: View): Route {
   switch (v) {
     case 'services':
     case 'images':
+    case 'backups':
     case 'settings':
       return { view: v };
     default:
@@ -78,6 +84,8 @@ export function routeTitle(r: Route): string {
       return r.service;
     case 'images':
       return 'Images';
+    case 'backups':
+      return 'Backups';
     case 'settings':
       return 'Settings';
   }

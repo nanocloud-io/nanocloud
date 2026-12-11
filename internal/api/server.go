@@ -70,7 +70,10 @@ type Server struct {
 	// updates may be nil; GET /system/update then reports the check disabled.
 	updates *update.Checker
 	// services may be nil; the /services endpoints then report 503.
-	services     *services.Manager
+	services *services.Manager
+	// backups may be nil; the /backups endpoints then report 503.
+	backups      Backups
+	clock        func() time.Time
 	settings     *settings.Store
 	fileSettings FileSettings
 }
@@ -104,6 +107,11 @@ type Deps struct {
 	HostNet VLANProvisioner
 	// Services backs /services. May be nil; those endpoints then report 503.
 	Services *services.Manager
+	// Backups backs /backups. May be nil; those endpoints then report 503.
+	Backups Backups
+	// Now is the host clock, in the host's zone. It is time.Now unless a test
+	// sets it; its zone is the one schedules are shown in.
+	Now func() time.Time
 	// Auth is the login. Only tests leave it nil, which turns the login off.
 	Auth *auth.Store
 	// Updates looks for newer releases for GET /system/update. May be nil.
@@ -132,12 +140,17 @@ func New(deps Deps) *Server {
 		templates:      deps.Templates,
 		hostNet:        deps.HostNet,
 		services:       deps.Services,
+		backups:        deps.Backups,
+		clock:          deps.Now,
 		auth:           deps.Auth,
 		limiter:        auth.NewLimiter(),
 		passwordChecks: make(chan struct{}, maxPasswordChecks),
 		updates:        deps.Updates,
 		settings:       deps.Settings,
 		fileSettings:   deps.File,
+	}
+	if s.clock == nil {
+		s.clock = time.Now
 	}
 	s.routes()
 	// The services manager drives this API in-process, as the daemon itself,
@@ -276,6 +289,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /vms/{id}/snapshots", s.handleSnapshotCreate)
 	s.mux.HandleFunc("DELETE /vms/{id}/snapshots/{snap}", s.handleSnapshotDelete)
 	s.mux.HandleFunc("POST /vms/{id}/snapshots/{snap}/restore", s.handleSnapshotRestore)
+	s.backupRoutes()
 	s.mux.Handle("/", s.spaHandler())
 }
 
@@ -334,6 +348,11 @@ type systemResponse struct {
 	// CPUs is the host's CPU count from libvirt, zero when libvirt is
 	// unreachable. The UI needs it to check a cpuset.
 	CPUs int `json:"cpus"`
+	// Timezone is the host's IANA zone and UTCOffsetSeconds its offset from
+	// UTC right now: schedules are in host time, so the UI shows both next to
+	// them.
+	Timezone         string `json:"timezone"`
+	UTCOffsetSeconds int    `json:"utc_offset_seconds"`
 	// Backend and Capabilities say which hypervisor runs this daemon's VMs
 	// and what it can do, so the UI hides what would only fail.
 	Backend      string                  `json:"backend"`
@@ -346,6 +365,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
 	resp := systemResponse{Hostname: "unknown", Version: version.Version, CPUs: s.vmManager.HostCPUs()}
 	resp.Capabilities = s.capabilities()
 	resp.Backend = resp.Capabilities.Backend
+	resp.Timezone, resp.UTCOffsetSeconds = zoneOf(s.clock())
 	if s.sysReader != nil {
 		resp.Hostname = s.sysReader.Hostname()
 	}
@@ -1065,6 +1085,7 @@ func (s *Server) handleVMDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.dropPolicy("vm", id)
 
 	w.WriteHeader(http.StatusNoContent)
 }

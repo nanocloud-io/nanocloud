@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { useThemeChoice, type ThemeChoice } from '../../theme';
+import { ChoiceList } from '../../ui/ChoiceList';
 import { SettingsCard } from './common';
 
 const CHOICES: [ThemeChoice, string][] = [
@@ -20,14 +21,13 @@ export function GeneralSection() {
           </div>
           <div className="nd-card-text">Remembered by this browser only.</div>
         </div>
-        <div role="radiogroup" aria-labelledby={id} className="nd-segmented">
-          {CHOICES.map(([value, label]) => (
-            <label key={value}>
-              <input type="radio" name={`${id}-theme`} value={value} checked={choice === value} onChange={() => choose(value)} />
-              {label}
-            </label>
-          ))}
-        </div>
+        <ChoiceList
+          variant="segmented"
+          labelledBy={id}
+          value={choice}
+          onChange={choose}
+          choices={CHOICES.map(([value, title]) => ({ value, title }))}
+        />
       </div>
     </SettingsCard>
   );

@@ -517,6 +517,10 @@ export interface Service {
   members?: ServiceMember[];
   vm_user: string;
   vm_password: string;
+  // How its backups stand; absent from a daemon without backups.
+  backup?: BackupSummary;
+  // Set on a create's answer when the service was made but its schedule was not saved.
+  backup_error?: string;
 }
 
 export interface ServiceMember {
@@ -554,10 +558,12 @@ export interface CreateServicePayload {
   params?: Record<string, string>;
   ssh_public_key?: string;
   github_user?: string;
+  // The schedule to start with; null, or absent, is none.
+  backup?: BackupPolicyBody | null;
 }
 
 // App routing
-export type View = 'services' | 'service' | 'dashboard' | 'images' | 'detail' | 'settings';
+export type View = 'services' | 'service' | 'dashboard' | 'images' | 'backups' | 'detail' | 'settings';
 
 // GET /system/update: whether a newer release exists. The daemon never
 // installs one; `sudo nanocloud update` on the host does.
@@ -623,4 +629,248 @@ export interface APIToken {
 export interface NewAPIToken extends APIToken {
   // The secret, shown once: the daemon keeps only its hash.
   token: string;
+}
+
+// Backups. These mirror what the daemon sends under /backups; a destination's
+// secrets read "set" or "not set" and never carry a value.
+
+export type BackupHealth = 'none' | 'ok' | 'stale' | 'failing' | 'at_risk';
+export type BackupVerifyResult = 'verified' | 'not_verified' | 'failed';
+
+export interface BackupCounts {
+  tables: number;
+  rows_estimate: number;
+}
+
+export interface BackupVerify {
+  format: number;
+  result: BackupVerifyResult;
+  reason?: string;
+  counts?: BackupCounts;
+  verified_unix: number;
+  duration_ms: number;
+}
+
+// What a service's own listing says of its backups.
+export interface BackupSummary {
+  state: BackupHealth;
+  last_ok_unix: number;
+  level: number;
+}
+
+export interface BackupItem {
+  id: string;
+  destination: string;
+  // An untrusted backup carries nothing else but its problem.
+  trusted: boolean;
+  problem?: string;
+  good: boolean;
+  started_unix?: number;
+  finished_unix?: number;
+  trigger?: string;
+  bytes?: number;
+  counts?: BackupCounts;
+  includes?: string;
+  excludes?: string;
+  verify?: BackupVerify;
+}
+
+export interface BackupUndo {
+  backup_id: string;
+  destination: string;
+  restored_id: string;
+  at_unix: number;
+}
+
+export interface BackupList {
+  backups: BackupItem[];
+  truncated: boolean;
+  // Destinations that could not be read.
+  unreachable: string[];
+  // "swap" keeps the old database until the new is ready; "window" leaves
+  // none while the restore runs; empty when the subject cannot be replaced.
+  replace: '' | 'swap' | 'window';
+  undo: BackupUndo | null;
+}
+
+export interface BackupWhen {
+  every: 'day' | 'week';
+  at: string;
+  days?: string[];
+}
+
+export interface BackupKeep {
+  daily: number;
+  weekly: number;
+  monthly: number;
+}
+
+export interface BackupPolicy {
+  // "<kind>/<name>"
+  subject: string;
+  enabled: boolean;
+  when: BackupWhen;
+  destination: string;
+  keep: BackupKeep;
+  paused: boolean;
+  sentence: string;
+}
+
+export type BackupJobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface BackupJob {
+  id: string;
+  kind: string;
+  action: 'backup' | 'verify' | 'restore';
+  subject: string;
+  trigger: string;
+  state: BackupJobState;
+  steps: string[];
+  step?: string;
+  bytes: number;
+  attempt: number;
+  backup_id?: string;
+  error?: string;
+  queued_unix: number;
+  started_unix?: number;
+  finished_unix?: number;
+  retry_at_unix?: number;
+  pruned?: number;
+  mode?: 'replace' | 'copy' | 'undo';
+  copy?: string;
+  note?: string;
+}
+
+export interface BackupHeld {
+  backups: number;
+  bytes: number;
+  oldest_unix: number;
+}
+
+export interface BackupSubject {
+  kind: 'service' | 'vm';
+  name: string;
+  policy: BackupPolicy | null;
+  health: BackupHealth;
+  last_ok_unix: number;
+  last_ok_id: string;
+  last_run_unix: number;
+  last_failed_unix: number;
+  last_error: string;
+  failures: number;
+  last_good: BackupItem | null;
+  // What each destination holds of it, by destination name.
+  held: Record<string, BackupHeld>;
+  busy: boolean;
+  job: BackupJob | null;
+  recipe?: string;
+  backupable: boolean;
+  // Why it cannot be backed up, or that it no longer exists.
+  reason?: string;
+  deleted: boolean;
+}
+
+export interface BackupDestination {
+  name: string;
+  type: string;
+  path: string;
+  level: number;
+  level_word: string;
+  non_local: boolean;
+  free_bytes: number;
+  total_bytes: number;
+  // False where the destination cannot tell, and the byte counts are zero.
+  space_known: boolean;
+  // Why it cannot be used right now.
+  problem?: string;
+  used_by: string[];
+  secrets: Record<string, string>;
+  last_test?: { ok: boolean; message: string; at_unix: number };
+}
+
+// What the subjects that no longer exist still hold at one destination.
+export interface BackupDeletedUse {
+  destination: string;
+  subjects: number;
+  backups: number;
+  bytes: number;
+  oldest_unix: number;
+  // The destination is crowded by them: ask the person to review.
+  nag: boolean;
+}
+
+export interface BackupOverview {
+  subjects: BackupSubject[];
+  destinations: BackupDestination[];
+  jobs: BackupJob[];
+  counts: Record<BackupHealth, number>;
+  deleted_use: BackupDeletedUse[];
+}
+
+// What testing a destination found. A failed test is a result, not an error.
+export interface BackupTestResult {
+  ok: boolean;
+  message: string;
+  at_unix: number;
+  level: number;
+  level_word: string;
+  non_local: boolean;
+  free_bytes: number;
+  total_bytes: number;
+  space_known: boolean;
+}
+
+// What the daemon says a schedule would do, from the scheduler's own
+// arithmetic: nothing is saved by asking.
+export interface BackupPreview {
+  sentence: string;
+  // The host's time zone, which "at 04:00" is in.
+  timezone: string;
+  utc_offset_seconds: number;
+  runs: { at: string; unix: number; note?: string }[];
+}
+
+// The whole schedule a subject is saved with.
+export interface BackupPolicyBody {
+  enabled: boolean;
+  when: BackupWhen;
+  destination: string;
+  keep: BackupKeep;
+  paused: boolean;
+}
+
+// The daemon's answer to a restore. A copy adds its name, and what to run to
+// bring one table across; neither carries a password.
+export interface BackupRestoreStarted {
+  job: string;
+  copy?: string;
+  connect?: string;
+  copy_back?: string;
+}
+
+// What the launch form proposes for a service: nightly, kept 7, 4 and 3, to
+// This disk. Nothing is saved until the form sends it back with the create.
+export interface BackupProposal {
+  recipe: string;
+  // False for a service that has nothing to dump.
+  offered: boolean;
+  enabled?: boolean;
+  when?: BackupWhen;
+  keep?: BackupKeep;
+  destination?: string;
+  destination_label?: string;
+  level?: number;
+  level_word?: string;
+  usable?: boolean;
+  problem?: string;
+  sentence?: string;
+  timezone?: string;
+  first_run?: string;
+  first_run_unix?: number;
+}
+
+// What deleting a service with its backups reports.
+export interface ServiceDeleteResult {
+  deleted_backups?: number;
+  backups_problem?: string;
 }

@@ -26,6 +26,18 @@ import type {
   UpdateStatus,
   Settings,
   APIToken,
+  BackupDestination,
+  BackupList,
+  BackupOverview,
+  BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
+  BackupProposal,
+  BackupRestoreStarted,
+  ServiceDeleteResult,
+  BackupTestResult,
+  BackupKeep,
+  BackupWhen,
 } from './types';
 
 export const MOCK_VMS: VM[] = [];
@@ -100,3 +112,48 @@ export const MOCK_SETTINGS: Settings = {
   file: { config_path: '', listen: '', image_cache_dir: '', metadata_path: '' },
 };
 export const MOCK_TOKENS: APIToken[] = [];
+export function mockBackupOverview(): BackupOverview {
+  throw new Error('mock only');
+}
+export function mockBackupsOf(_kind: string, _name: string): BackupList {
+  throw new Error('mock only');
+}
+export function mockTestDestination(_target: { name: string } | { path: string }): BackupTestResult {
+  throw new Error('mock only');
+}
+export function mockSaveDestination(_name: string, _path: string, _create: boolean): BackupDestination {
+  throw new Error('mock only');
+}
+export function mockRemoveDestination(_name: string): void {
+  throw new Error('mock only');
+}
+export function mockPreviewPolicy(_when: BackupWhen, _keep: BackupKeep): BackupPreview {
+  throw new Error('mock only');
+}
+export function mockSetPolicy(_kind: string, _name: string, _policy: BackupPolicyBody): BackupPolicy {
+  throw new Error('mock only');
+}
+export function mockBackUpNow(_kind: string, _name: string): { job: string } {
+  throw new Error('mock only');
+}
+export function mockPausePolicy(_kind: string, _name: string, _paused: boolean): BackupPolicy {
+  throw new Error('mock only');
+}
+export function mockCancelJob(_id: string): void {
+  throw new Error('mock only');
+}
+export function mockRestore(_name: string, _id: string, _mode: string): BackupRestoreStarted {
+  throw new Error('mock only');
+}
+export function mockUndoRestore(_name: string): { job: string } {
+  throw new Error('mock only');
+}
+export function mockDropCopy(_name: string, _db: string): void {
+  throw new Error('mock only');
+}
+export function mockBackupProposal(_recipe: string): BackupProposal {
+  throw new Error('mock only');
+}
+export function mockForgetService(_name: string, _deleteBackups: boolean): ServiceDeleteResult {
+  throw new Error('mock only');
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -22,8 +23,49 @@ type UninstallOptions struct {
 	Purge bool
 	// Yes skips the typed confirmation Purge otherwise asks for.
 	Yes bool
+	// DeleteBackups, with Purge, also deletes the backups folder and
+	// backups.json, after the word "delete" is typed.
+	DeleteBackups bool
+	// Interactive says In is a person at a terminal. Deleting backups is
+	// refused without one: there is nobody to type the word.
+	Interactive bool
 	// In is where the confirmation is read from.
 	In io.Reader
+}
+
+// backupStoreFiles are the backup store's state: it holds the key the box
+// signs its backups with, so it stays or goes with the backups themselves.
+var backupStoreFiles = []string{"backups.json", "backups.json.lock"}
+
+// validateUninstall refuses the option combinations that could delete
+// backups without a person having asked for it.
+func validateUninstall(opts UninstallOptions) error {
+	if opts.DeleteBackups && !opts.Purge {
+		return errors.New("-delete-backups needs -purge")
+	}
+	if opts.DeleteBackups && !opts.Interactive {
+		return errors.New("-delete-backups needs you to type delete; it can't be run unattended")
+	}
+	return nil
+}
+
+// confirmUninstall asks what a purge needs asked. -yes answers only the purge
+// prompt: deleting backups is irreversible, so it always takes a typed word,
+// and anything else keeps them while the purge goes on without them.
+func confirmUninstall(opts UninstallOptions, p *purgePlan) error {
+	var in io.Reader = os.Stdin
+	if opts.In != nil {
+		in = opts.In
+	}
+	// One reader for both prompts, or the first would buffer the second's answer.
+	br := bufio.NewReader(in)
+	if !opts.Yes && !confirmPurge(*p, br) {
+		return fmt.Errorf("purge not confirmed; nothing was removed")
+	}
+	if opts.DeleteBackups {
+		p.deleteBackups = confirmDeleteBackups(*p, br)
+	}
+	return nil
 }
 
 // stateFiles are what the daemon keeps beside metadata.json. They are listed
@@ -51,7 +93,11 @@ type purgePlan struct {
 	imagesDir string
 	pools     []string
 	vms       []metadata.VMEntry
+	// deleteBackups is set only by a typed "delete"; the default keeps them.
+	deleteBackups bool
 }
+
+func (p purgePlan) backupsDir() string { return filepath.Join(p.home, "backups") }
 
 func readPurgePlan(cfgPath, home, defaultImagesDir string) (purgePlan, error) {
 	p := purgePlan{home: home, stateDir: home, imagesDir: defaultImagesDir}
@@ -113,6 +159,46 @@ func confirmPurge(p purgePlan, in io.Reader) bool {
 	return strings.TrimSpace(line) == "purge"
 }
 
+// confirmDeleteBackups shows what would go and needs "delete" typed back,
+// exactly. A closed or empty input is a no.
+func confirmDeleteBackups(p purgePlan, in io.Reader) bool {
+	fmt.Printf("-delete-backups also deletes your backups: %s (%s)\n", p.backupsDir(), humanSize(dirSize(p.backupsDir())))
+	fmt.Print("Type \"delete\" to also delete these backups: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimRight(line, "\r\n") == "delete" {
+		return true
+	}
+	fmt.Println("Keeping your backups.")
+	return false
+}
+
+// dirSize adds up the files below dir; what it cannot read counts as zero,
+// since it only decorates a message.
+func dirSize(dir string) (n int64) {
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil {
+			n += fi.Size()
+		}
+		return nil
+	})
+	return n
+}
+
+func humanSize(n int64) string {
+	if n < 1000 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, units := float64(n), "kMGTPE"
+	i := -1
+	for ; f >= 1000 && i < len(units)-1; i++ {
+		f /= 1000
+	}
+	return fmt.Sprintf("%.1f %cB", f, units[i])
+}
+
 // vmFiles is every file nano-cloud writes for e on either backend: disks,
 // snapshot clones, the seed ISO, and the macOS EFI store and machine ID.
 func vmFiles(e metadata.VMEntry) []string {
@@ -142,17 +228,64 @@ func purgeFiles(p purgePlan) (kept []string, err error) {
 	for _, f := range stateFiles {
 		paths = append(paths, filepath.Join(p.stateDir, f))
 	}
-	for _, path := range append(paths, p.home) {
+	if p.deleteBackups {
+		for _, f := range backupStoreFiles {
+			paths = append(paths, filepath.Join(p.stateDir, f))
+		}
+	}
+	for _, path := range paths {
 		if err = os.RemoveAll(path); err != nil {
 			return nil, fmt.Errorf("remove %s: %w", path, err)
 		}
 	}
+	if err = removeHome(p); err != nil {
+		return nil, err
+	}
 	for _, dir := range append(p.pools, p.stateDir, p.imagesDir) {
-		if err = os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A home still holding the backups is reported by backupsNotice.
+		if err = os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) && dir != p.home {
 			kept = append(kept, dir)
 		}
 	}
 	return kept, nil
+}
+
+// removeHome empties nano-cloud's data directory entry by entry, so the
+// backups can stay; it is never removed whole.
+func removeHome(p purgePlan) error {
+	entries, err := os.ReadDir(p.home)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", p.home, err)
+	}
+	for _, e := range entries {
+		if !p.deleteBackups && (e.Name() == "backups" || slices.Contains(backupStoreFiles, e.Name())) {
+			continue
+		}
+		if err = os.RemoveAll(filepath.Join(p.home, e.Name())); err != nil {
+			return fmt.Errorf("remove %s: %w", filepath.Join(p.home, e.Name()), err)
+		}
+	}
+	_ = os.Remove(p.home) //nolint:errcheck // non-empty exactly when the backups stayed
+	return nil
+}
+
+// backupsNotice says where the backups were kept, or is empty when they were
+// deleted or never existed.
+func backupsNotice(p purgePlan) string {
+	if p.deleteBackups {
+		return ""
+	}
+	if _, err := os.Stat(p.backupsDir()); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("Kept your backups: %s (%s). Delete them with `nanocloud uninstall -purge -delete-backups`, or `rm -rf` that folder.\n"+
+		"They are private to root, and backups.json beside them holds the key that signs them: don't share or copy them casually.\n"+
+		"Backups in folders outside Nano Cloud's data directory are never touched by uninstall.\n"+
+		"Backups held by a Nano Cloud service, such as the built-in S3, go with that service.\n",
+		p.backupsDir(), humanSize(dirSize(p.backupsDir())))
 }
 
 // printKept says what a plain uninstall left on disk and how to remove it.
@@ -179,4 +312,5 @@ func printPurged(p purgePlan, kept []string) {
 	for _, dir := range kept {
 		fmt.Printf("Left %s in place: it is not empty, and is not nano-cloud's own directory.\n", dir)
 	}
+	fmt.Print(backupsNotice(p))
 }

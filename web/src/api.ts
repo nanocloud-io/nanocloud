@@ -33,6 +33,18 @@ import type {
   SettingsPatch,
   APIToken,
   NewAPIToken,
+  BackupDestination,
+  BackupList,
+  BackupOverview,
+  BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
+  BackupProposal,
+  BackupRestoreStarted,
+  ServiceDeleteResult,
+  BackupTestResult,
+  BackupKeep,
+  BackupWhen,
 } from './types';
 
 import {
@@ -72,6 +84,21 @@ import {
   mockSnapshotChange,
   mockCluster,
   mockMonitoring,
+  mockBackupOverview,
+  mockBackupsOf,
+  mockTestDestination,
+  mockSaveDestination,
+  mockRemoveDestination,
+  mockPreviewPolicy,
+  mockSetPolicy,
+  mockBackUpNow,
+  mockPausePolicy,
+  mockCancelJob,
+  mockRestore,
+  mockUndoRestore,
+  mockDropCopy,
+  mockBackupProposal,
+  mockForgetService,
 } from './mock';
 import { DEMO } from './demo';
 import { LIBVIRT_CAPABILITIES, VZ_CAPABILITIES, type Capabilities } from './capabilities';
@@ -685,6 +712,147 @@ export function withRecipeLists(r: ServiceRecipe): ServiceRecipe {
   };
 }
 
+// Backups
+
+export async function fetchBackups(): Promise<BackupOverview> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackupOverview();
+  }
+  return apiFetch<BackupOverview>('/backups');
+}
+
+export async function fetchBackupsOf(kind: 'service' | 'vm', name: string): Promise<BackupList> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackupsOf(kind, name);
+  }
+  return apiFetch<BackupList>(`/backups/${kind}/${encodeURIComponent(name)}`);
+}
+
+// testBackupDestination checks a saved destination by name, or a folder that is
+// not saved yet by path. A destination that fails is still an answer.
+export async function testBackupDestination(target: { name: string } | { path: string }): Promise<BackupTestResult> {
+  if (IS_MOCK) {
+    await delay(500);
+    return mockTestDestination(target);
+  }
+  return apiFetch<BackupTestResult>('/backups/destinations/test', jsonInit('POST', target));
+}
+
+export async function addBackupDestination(name: string, path: string): Promise<BackupDestination> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSaveDestination(name, path, true);
+  }
+  return apiFetch<BackupDestination>('/backups/destinations', jsonInit('POST', { name, type: 'folder', path }));
+}
+
+// editBackupDestination moves a folder; the backups already in the old one stay there.
+export async function editBackupDestination(name: string, path: string): Promise<BackupDestination> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSaveDestination(name, path, false);
+  }
+  return apiFetch<BackupDestination>(`/backups/destinations/${encodeURIComponent(name)}`, jsonInit('PATCH', { path }));
+}
+
+// removeBackupDestination stops using a destination; its backups are never touched.
+export async function removeBackupDestination(name: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockRemoveDestination(name);
+  }
+  await apiFetch<void>(`/backups/destinations/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+// previewBackupPolicy asks the daemon what a schedule would do: its sentence and
+// the next runs on the host's clock. The browser never works dates out itself.
+export async function previewBackupPolicy(when: BackupWhen, keep: BackupKeep): Promise<BackupPreview> {
+  if (IS_MOCK) {
+    await delay(150);
+    return mockPreviewPolicy(when, keep);
+  }
+  return apiFetch<BackupPreview>('/backups/policy-preview', jsonInit('POST', { when, keep }));
+}
+
+// setBackupPolicy saves the whole schedule of one subject, replacing any it had.
+export async function setBackupPolicy(kind: 'service' | 'vm', name: string, policy: BackupPolicyBody): Promise<BackupPolicy> {
+  if (IS_MOCK) {
+    await delay();
+    return mockSetPolicy(kind, name, policy);
+  }
+  return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy`, jsonInit('PUT', policy));
+}
+
+// fetchBackupProposal is what the launch form shows for a recipe: whether it
+// can be backed up at all, and the schedule to start with.
+export async function fetchBackupProposal(recipe: string): Promise<BackupProposal> {
+  if (IS_MOCK) {
+    await delay(150);
+    return mockBackupProposal(recipe);
+  }
+  return apiFetch<BackupProposal>(`/backups/proposal?recipe=${encodeURIComponent(recipe)}`);
+}
+
+// backUpNow queues a backup of one subject and answers with the job.
+export async function backUpNow(kind: 'service' | 'vm', name: string): Promise<{ job: string }> {
+  if (IS_MOCK) {
+    await delay();
+    return mockBackUpNow(kind, name);
+  }
+  return apiFetch<{ job: string }>(`/backups/${kind}/${encodeURIComponent(name)}`, { method: 'POST' });
+}
+
+// pauseBackupPolicy pauses or resumes a schedule without touching the rest of it.
+export async function pauseBackupPolicy(kind: 'service' | 'vm', name: string, paused: boolean): Promise<BackupPolicy> {
+  if (IS_MOCK) {
+    await delay();
+    return mockPausePolicy(kind, name, paused);
+  }
+  return apiFetch<BackupPolicy>(`/backups/${kind}/${encodeURIComponent(name)}/policy/pause`, jsonInit('POST', { paused }));
+}
+
+// cancelBackupJob stops a queued or running job; no backup that exists is touched.
+export async function cancelBackupJob(id: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockCancelJob(id);
+  }
+  await apiFetch<void>(`/backups/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// restoreBackup puts a backup back: "replace" makes the live database exactly
+// the backup (after backing up what is there), "copy" opens it beside it.
+export async function restoreBackup(name: string, id: string, mode: 'replace' | 'copy'): Promise<BackupRestoreStarted> {
+  if (IS_MOCK) {
+    await delay();
+    return mockRestore(name, id, mode);
+  }
+  return apiFetch<BackupRestoreStarted>(
+    `/backups/service/${encodeURIComponent(name)}/${encodeURIComponent(id)}/restore`,
+    jsonInit('POST', { mode }),
+  );
+}
+
+// undoRestoreBackup puts back the database as it was before the last restore.
+export async function undoRestoreBackup(name: string): Promise<{ job: string }> {
+  if (IS_MOCK) {
+    await delay();
+    return mockUndoRestore(name);
+  }
+  return apiFetch<{ job: string }>(`/backups/service/${encodeURIComponent(name)}/undo-restore`, { method: 'POST' });
+}
+
+// dropRestoredCopy removes a database a restore opened. It cannot be pointed at the live one.
+export async function dropRestoredCopy(name: string, db: string): Promise<void> {
+  if (IS_MOCK) {
+    await delay();
+    return mockDropCopy(name, db);
+  }
+  await apiFetch<void>(`/backups/service/${encodeURIComponent(name)}/copies/${encodeURIComponent(db)}`, { method: 'DELETE' });
+}
+
 export async function listServices(): Promise<Service[]> {
   if (IS_MOCK) {
     await delay();
@@ -701,13 +869,20 @@ export async function createService(payload: CreateServicePayload): Promise<Serv
   return apiFetch<Service>('/services', jsonInit('POST', payload));
 }
 
-export async function deleteService(name: string): Promise<void> {
+// deleteService removes a service and its VMs. Its backups stay where they are
+// unless deleteBackups is set, which needs the service's name as confirm.
+export async function deleteService(name: string, opts?: { deleteBackups: boolean; confirm: string }): Promise<ServiceDeleteResult | void> {
   if (IS_MOCK) {
     await delay(600);
     applyMockServiceChange('delete', { name });
+    return mockForgetService(name, !!opts?.deleteBackups);
+  }
+  const path = `/services/${encodeURIComponent(name)}`;
+  if (!opts?.deleteBackups) {
+    await apiFetch<void>(path, { method: 'DELETE' });
     return;
   }
-  await apiFetch<void>(`/services/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  return apiFetch<ServiceDeleteResult>(path, jsonInit('DELETE', { delete_backups: true, confirm: opts.confirm }));
 }
 
 export async function startService(name: string): Promise<void> {

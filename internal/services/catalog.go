@@ -57,6 +57,9 @@ type Recipe struct {
 	Endpoints []Endpoint `yaml:"endpoints" json:"endpoints"`
 	Outputs   []Output   `yaml:"outputs" json:"outputs"`
 	Files     []File     `yaml:"files" json:"files"`
+	// Backup says how a database service is dumped and restored. Nil for a
+	// recipe that has no dump; not sent to the browser.
+	Backup *BackupSpec `yaml:"backup" json:"-"`
 }
 
 // Metric names an exporter (see exporters in monitor.go) and the role whose
@@ -482,7 +485,7 @@ func (r Recipe) validate() error {
 			}
 		}
 	}
-	return nil
+	return r.validateBackup()
 }
 
 // validateEndpoints checks that every endpoint is on a role that answers on

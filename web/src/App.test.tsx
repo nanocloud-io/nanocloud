@@ -59,6 +59,7 @@ vi.mock('./api', () => ({
   listServices: vi.fn().mockResolvedValue([]),
   listServiceCatalog: vi.fn().mockResolvedValue([]),
   createService: vi.fn(),
+  fetchBackupProposal: vi.fn().mockResolvedValue({ recipe: 'x', offered: false }),
   deleteService: vi.fn().mockResolvedValue(undefined),
   startService: vi.fn().mockResolvedValue(undefined),
   stopService: vi.fn().mockResolvedValue(undefined),
