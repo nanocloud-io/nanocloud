@@ -123,8 +123,10 @@ func TestAddWorkers_BuildsTheNewMachinesWhileTheClusterServes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.State != StateCreating || strings.Join(v.Adding, ",") != "lab-agent-2" || v.Scale.Count != 2 {
-		t.Errorf("after adding: %s, adding %v, scale %+v", v.State, v.Adding, v.Scale)
+	// The build runs in the background, so State may already have moved past
+	// creating; Adding is what says the new machine is still being built.
+	if strings.Join(v.Adding, ",") != "lab-agent-2" || v.Scale.Count != 2 {
+		t.Errorf("after adding: adding %v, scale %+v", v.Adding, v.Scale)
 	}
 	inst, _ := h.store.Get("lab")
 	if inst.Params["workers"] != "2" || strings.Join(inst.VMs, ",") != "lab-server,lab-agent,lab-agent-2" {

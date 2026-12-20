@@ -9,6 +9,7 @@ describe('parseHash and formatRoute', () => {
     { view: 'services' },
     { view: 'service', service: 'k8s' },
     { view: 'images' },
+    { view: 'backups' },
     { view: 'settings' },
     { view: 'settings', section: 'updates' },
   ];

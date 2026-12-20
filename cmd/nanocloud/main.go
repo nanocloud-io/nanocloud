@@ -23,6 +23,7 @@ import (
 	nanocloud "github.com/nanocloud-io/nanocloud"
 	"github.com/nanocloud-io/nanocloud/internal/api"
 	"github.com/nanocloud-io/nanocloud/internal/auth"
+	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/cloudinit"
 	"github.com/nanocloud-io/nanocloud/internal/config"
 	"github.com/nanocloud-io/nanocloud/internal/events"
@@ -201,6 +202,18 @@ func cmdServe(args []string) error {
 		svcManager = nil
 	}
 
+	// Backups sit beside the other state. Anything that stops them being set
+	// up leaves bk nil, which only switches them off.
+	poolPaths := func() []string {
+		var pools []string
+		for _, p := range settingsStore.Get().StoragePools(cfg) {
+			pools = append(pools, p.Path)
+		}
+		return pools
+	}
+	bk := newBackups(backupDeps{StateDir: stateDir, Pools: poolPaths, Services: svcManager, Events: eventRing,
+		States: func() map[string]backup.VMState { return vmStates(loop.States()) }})
+
 	authStore := auth.New(filepath.Join(stateDir, "auth.json"))
 	if set, authErr := authStore.PasswordSet(); authErr != nil {
 		log.Fatalf("auth: %v\n\nMove %s aside and run `sudo nanocloud passwd` to set a new password.", authErr, authStore.Path())
@@ -231,6 +244,7 @@ func cmdServe(args []string) error {
 		Templates:  tmplStore,
 		HostNet:    hostNetManager,
 		Services:   svcManager,
+		Backups:    bk.api(),
 		Auth:       authStore,
 		Updates:    update.NewChecker(version.Version),
 		Settings:   settingsStore,
@@ -246,13 +260,13 @@ func cmdServe(args []string) error {
 		},
 	})
 
-	return runServer(srv, vmManager, loop, sampler, svcManager, *addr, tlsConfig)
+	return runServer(srv, vmManager, loop, sampler, svcManager, bk, *addr, tlsConfig)
 }
 
 // runServer serves srv until SIGINT or SIGTERM, then shuts down the HTTP
 // server, bounded by shutdownTimeout, and closes the backend. loop, sampler
-// and svc share the same signal context; svc may be nil.
-func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.Loop, sampler *stats.Sampler, svc *services.Manager, addr string, tlsConfig *tls.Config) error {
+// and svc share the same signal context; svc and bk may be nil.
+func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.Loop, sampler *stats.Sampler, svc *services.Manager, bk *backupSystem, addr string, tlsConfig *tls.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -301,6 +315,15 @@ func runServer(srv http.Handler, vmManager hypervisor.Backend, loop *reconcile.L
 		go func() {
 			defer wg.Done()
 			svc.Run(ctx)
+		}()
+	}
+
+	// After the loop, whose settled state the scheduler waits for.
+	if bk != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			bk.run(ctx)
 		}()
 	}
 
@@ -451,10 +474,16 @@ func metadataPathFor(cfg *config.Config) string {
 
 func cmdUninstall(args []string) {
 	fset := flag.NewFlagSet("uninstall", flag.ExitOnError)
-	purge := fset.Bool("purge", false, "also delete every VM, its disks, and all of nano-cloud's state")
+	purge := fset.Bool("purge", false, "also delete every VM, its disks, and nano-cloud's state; backups are kept")
 	yes := fset.Bool("yes", false, "with -purge, do not ask for confirmation")
+	deleteBackups := fset.Bool("delete-backups", false, "with -purge, also delete your backups; asks you to type delete")
 	_ = fset.Parse(args)
-	if err := install.Uninstall(install.UninstallOptions{Purge: *purge, Yes: *yes, In: os.Stdin}); err != nil {
+	fi, err := os.Stdin.Stat()
+	opts := install.UninstallOptions{
+		Purge: *purge, Yes: *yes, DeleteBackups: *deleteBackups, In: os.Stdin,
+		Interactive: err == nil && fi.Mode()&os.ModeCharDevice != 0,
+	}
+	if err := install.Uninstall(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "uninstall: %v\n", err)
 		os.Exit(1)
 	}
@@ -466,13 +495,17 @@ func cmdDoctor(args []string) {
 	cfgPath := fset.String("config", config.DefaultPath, "path to config.yaml")
 	_ = fset.Parse(args)
 
-	libvirtURI := defaultLibvirtURI
-	if cfg, err := config.Load(*cfgPath); err == nil && cfg.LibvirtURI != "" {
-		libvirtURI = cfg.LibvirtURI
+	libvirtURI, metadata := defaultLibvirtURI, defaultMetadataPath
+	if cfg, err := config.Load(*cfgPath); err == nil {
+		if cfg.LibvirtURI != "" {
+			libvirtURI = cfg.LibvirtURI
+		}
+		metadata = metadataPathFor(cfg)
 	}
 
 	fmt.Println("Nano Cloud host readiness:")
-	if !install.PrintChecks(install.RunChecks(libvirtURI)) {
+	checks := append(install.RunChecks(libvirtURI), install.BackupsCheck(filepath.Join(filepath.Dir(metadata), "backups.json")))
+	if !install.PrintChecks(checks) {
 		os.Exit(1)
 	}
 }

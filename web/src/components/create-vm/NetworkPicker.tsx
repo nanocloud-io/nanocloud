@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import type { HostBridge, VMNetwork } from '../../types';
 import { useCapabilities } from '../../capabilities';
+import { ChoiceList } from '../../ui/ChoiceList';
 import { Field, Input, Select } from '../../ui/Field';
 import { ReasonNote } from './controls';
 import { needsVlan } from './state';
@@ -34,7 +35,6 @@ export function NetworkPicker({
   disabled?: boolean;
   onChange: (next: VMNetwork) => void;
 }) {
-  const groupName = useId();
   const hasBridge = bridges.length > 0;
   const selected = bridges.find(b => b.name === value.bridge) ?? bridges[0];
   // A tagged VM needs no operator bridge, since nano-cloud builds nc-vlan<id>
@@ -59,37 +59,26 @@ export function NetworkPicker({
 
   return (
     <div className="cv-stack">
-      <fieldset className="cv-group">
-        <legend>Network mode</legend>
-        <div className="cv-choices">
-          {(['nat', 'bridge'] as const).map(mode => {
-            const off = disabled || (mode === 'bridge' && !canBridge);
-            return (
-              <label key={mode} className="cv-choice" data-selected={value.mode === mode} data-disabled={off || undefined}>
-                <input type="radio" name={groupName} checked={value.mode === mode} disabled={off} onChange={() => choose(mode)} />
-                <span className="cv-choice-dot" aria-hidden="true" />
-                <span>
-                  <span className="cv-choice-title">
-                    {mode === 'nat' ? 'NAT' : 'Your network (bridge)'}
-                    {mode === 'nat' && <span className="cv-choice-tag">Recommended</span>}
-                  </span>
-                  <span className="cv-choice-hint">{mode === 'nat' ? NAT_HINT : BRIDGE_HINT}</span>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-        {!caps.bridge && <p className="cv-note">A Mac runs VMs on NAT only.</p>}
-        {caps.bridge && !hasBridge && (
-          <p className="cv-note">
-            Set up a bridge on this host first.
-            {canBridge && value.mode !== 'bridge' && ' Until then, a bridged VM needs a VLAN tag.'}{' '}
-            <a className="cv-link" href={`${NETWORKING_DOCS_URL}#bridge`} target="_blank" rel="noreferrer">
-              How to set up a bridge<span className="cv-sr-only"> (opens in a new tab)</span>
-            </a>
-          </p>
-        )}
-      </fieldset>
+      <ChoiceList
+        legend="Network mode"
+        value={value.mode}
+        onChange={choose}
+        disabled={disabled}
+        choices={[
+          { value: 'nat', title: 'NAT', tag: 'Recommended', hint: NAT_HINT },
+          { value: 'bridge', title: 'Your network (bridge)', hint: BRIDGE_HINT, disabled: !canBridge },
+        ]}
+      />
+      {!caps.bridge && <p className="cv-note">A Mac runs VMs on NAT only.</p>}
+      {caps.bridge && !hasBridge && (
+        <p className="cv-note">
+          Set up a bridge on this host first.
+          {canBridge && value.mode !== 'bridge' && ' Until then, a bridged VM needs a VLAN tag.'}{' '}
+          <a className="cv-link" href={`${NETWORKING_DOCS_URL}#bridge`} target="_blank" rel="noreferrer">
+            How to set up a bridge<span className="cv-sr-only"> (opens in a new tab)</span>
+          </a>
+        </p>
+      )}
 
       {value.mode === 'bridge' && (
         <div className="cv-stack cv-stack-tight">

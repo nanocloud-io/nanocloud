@@ -12,6 +12,8 @@ import {
   login,
   logout,
   serviceFileURL,
+  fetchBackups,
+  fetchBackupsOf,
 } from './api';
 import { MOCK_VMS } from './mock';
 
@@ -165,5 +167,21 @@ describe('listServiceCatalog', () => {
     expect(k8s.ports).toEqual([6443]);
     expect(k8s.outputs).toEqual([]);
     expect(k8s.files).toEqual([]);
+  });
+});
+
+describe('backups', () => {
+  it('reads the overview and one subject from the daemon', async () => {
+    fetchMock.mockResolvedValueOnce(
+      fakeResponse({ body: JSON.stringify({ subjects: [], destinations: [], jobs: [], counts: {}, deleted_use: [] }) }),
+    );
+    await expect(fetchBackups()).resolves.toMatchObject({ subjects: [] });
+    expect(fetchMock.mock.calls[0][0]).toBe('/backups');
+
+    fetchMock.mockResolvedValueOnce(
+      fakeResponse({ body: JSON.stringify({ backups: [], truncated: false, unreachable: [], replace: 'swap', undo: null }) }),
+    );
+    await fetchBackupsOf('service', 'my db/../x');
+    expect(fetchMock.mock.calls[1][0]).toBe('/backups/service/my%20db%2F..%2Fx');
   });
 });

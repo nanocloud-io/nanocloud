@@ -309,6 +309,26 @@ select:focus-visible {
   display: none;
 }
 
+/* How many backups need the person, beside the Backups link. */
+.nd-nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--nd-text-xs);
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nd-nav-badge[data-tone='danger'] {
+  background: var(--nd-danger-bg);
+  color: var(--nd-danger);
+}
+.nd-nav-badge[data-tone='alert'] {
+  background: var(--nd-alert-bg);
+  color: var(--nd-alert);
+}
+
 @media (max-width: 760px) {
   .nd-shell {
     flex-direction: column;
@@ -328,13 +348,22 @@ select:focus-visible {
   .nd-sidebar-brand {
     flex: 1;
   }
-  /* The four links share the row rather than scroll it off-screen. */
+  /* The five links share the row rather than scroll it off-screen. */
   .nd-sidebar-nav {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     width: 100%;
   }
+  .nd-nav-badge {
+    position: absolute;
+    top: 0;
+    right: 4px;
+    margin: 0;
+    min-width: 18px;
+    padding: 0 5px;
+  }
   .nd-nav-link {
+    position: relative;
     flex-direction: column;
     justify-content: center;
     gap: 4px !important;
@@ -618,6 +647,114 @@ textarea.nd-input {
 .nd-segmented label:has(input:focus-visible) {
   outline: 2px solid var(--nd-focus);
   outline-offset: 1px;
+}
+
+/* A button that opens a short list of actions. */
+.nd-menu {
+  position: relative;
+  display: inline-block;
+}
+.nd-menu-caret {
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+}
+.nd-menu-list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  min-width: 100%;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--nd-surface);
+  border: 1px solid var(--nd-line);
+  border-radius: var(--nd-radius-md);
+  box-shadow: var(--nd-shadow-lg);
+}
+.nd-menu-list[data-align='start'] {
+  left: 0;
+}
+.nd-menu-list[data-align='end'] {
+  right: 0;
+}
+.nd-menu-item {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--nd-radius-sm);
+  background: transparent;
+  color: var(--nd-text);
+  font: inherit;
+  font-size: var(--nd-text-base);
+  text-align: left;
+  cursor: pointer;
+}
+.nd-menu-item:hover:not(:disabled),
+.nd-menu-item:focus-visible {
+  background: var(--nd-surface-2);
+}
+.nd-menu-item:focus-visible {
+  outline: 2px solid var(--nd-focus);
+  outline-offset: -2px;
+}
+.nd-menu-item:disabled {
+  color: var(--nd-muted);
+  cursor: not-allowed;
+}
+.nd-menu-item[data-tone='danger'] {
+  color: var(--nd-danger);
+}
+
+/* The Backups page's table: four columns on a desk, two lines on a phone. */
+.nd-bk-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: var(--nd-space-3);
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--nd-line);
+}
+.nd-bk-row-actions {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.3fr) 104px;
+}
+.nd-bk-head {
+  border-top: none;
+  padding-top: 0;
+  font-size: var(--nd-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nd-muted);
+}
+.nd-bk-meta {
+  font-size: 13px;
+  color: var(--nd-text-2);
+  overflow-wrap: anywhere;
+}
+.nd-bk-filter-narrow {
+  display: none;
+}
+@media (max-width: 720px) {
+  .nd-bk-row,
+  .nd-bk-row-actions {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .nd-bk-head {
+    display: none;
+  }
+  .nd-bk-filter-wide {
+    display: none;
+  }
+  .nd-bk-filter-narrow {
+    display: block;
+  }
 }
 
 /* Settings: a section list beside the open section; on a phone the list

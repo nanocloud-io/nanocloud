@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -169,6 +170,8 @@ type fakeGuest struct {
 	provisionFail bool
 	// down makes SSH to an address fail with that error.
 	down map[string]error
+	// stream answers Stream: what the command prints and how it ends.
+	stream func(ip, cmd string, stdin io.Reader, stdout io.Writer) error
 }
 
 func (g *fakeGuest) Send(ctx context.Context, ip, hostKey, cmd string, input []byte) (string, string, error) {
@@ -194,6 +197,22 @@ func (g *fakeGuest) input(ip, sub string) []byte {
 		}
 	}
 	return nil
+}
+
+// Stream runs the test's stream script, which is told what the manager
+// passed. A key other than the recorded one is refused, empty included: a
+// service the manager has built always has one on record.
+func (g *fakeGuest) Stream(_ context.Context, ip, hostKey, cmd string, stdin io.Reader, stdout io.Writer) (string, error) {
+	g.mu.Lock()
+	fn, key := g.stream, g.hostKey
+	g.mu.Unlock()
+	if fn == nil {
+		return "", errors.New("fakeGuest.Stream: not scripted")
+	}
+	if hostKey != key {
+		return key, ErrHostKeyChanged
+	}
+	return key, fn(ip, cmd, stdin, stdout)
 }
 
 func (g *fakeGuest) Run(_ context.Context, ip string, hostKey, cmd string) (string, string, error) {

@@ -23,6 +23,10 @@ const (
 	sessionKeyHeader = "X-Nanocloud-Key"
 )
 
+// sessionOnlyMessage is what a token is told when it asks for what only a
+// browser session may do.
+const sessionOnlyMessage = "this needs a browser session, not an API token"
+
 // maxPasswordChecks bounds the bcrypt comparisons running at once, so a flood
 // of logins from many addresses costs a few cores, not all of them.
 const maxPasswordChecks = 4
@@ -44,19 +48,26 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if kind != auth.KindSession && s.sessionOnly(r) {
-		http.Error(w, "managing tokens and the password needs a browser session, not an API token", http.StatusForbidden)
+		http.Error(w, sessionOnlyMessage, http.StatusForbidden)
 		return false
 	}
 	return true
 }
 
-// sessionOnly reports whether a request manages the credentials themselves.
-// A token may not: one that leaked could otherwise mint its own replacements
-// or guess the password with no limiter in the way.
+// sessionOnly reports whether a request manages the credentials themselves,
+// or where backups go and when. A token may not: one that leaked could otherwise mint
+// its own replacements, guess the password with no limiter in the way, or
+// point backups somewhere its holder can read them.
 func (s *Server) sessionOnly(r *http.Request) bool {
 	_, pattern := s.mux.Handler(r)
 	switch pattern {
-	case "POST /auth/password", "POST /auth/tokens", "DELETE /auth/tokens/{id}":
+	case "POST /auth/password", "POST /auth/tokens", "DELETE /auth/tokens/{id}",
+		"POST /backups/destinations", "PATCH /backups/destinations/{name}",
+		"DELETE /backups/destinations/{name}", "POST /backups/destinations/test",
+		"PUT /backups/service/{name}/policy", "DELETE /backups/service/{name}/policy",
+		"POST /backups/service/{name}/policy/pause", "PUT /backups/vm/{name}/policy",
+		"DELETE /backups/vm/{name}/policy", "POST /backups/vm/{name}/policy/pause",
+		"DELETE /backups/service/{name}/copies/{db}":
 		return true
 	}
 	return false

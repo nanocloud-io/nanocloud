@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/nanocloud-io/nanocloud/internal/backup"
 	"github.com/nanocloud-io/nanocloud/internal/services"
 )
 
@@ -50,22 +53,114 @@ func (s *Server) handleServiceList(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, list)
+	writeJSON(w, s.withBackupSummaries(list))
 }
 
-// handleServiceCreate handles POST /services.
+// serviceJSON is a service with what its backups look like, added here so the
+// services package never learns of backups. Services whose recipe has no
+// backup block carry none.
+type serviceJSON struct {
+	services.View
+	Backup *backup.Summary `json:"backup,omitempty"`
+}
+
+func (s *Server) withBackupSummaries(list []services.View) []serviceJSON {
+	out := make([]serviceJSON, len(list))
+	var refs []backup.SubjectRef
+	for i, v := range list {
+		out[i].View = v
+		if rec, ok := services.RecipeByID(v.Recipe); ok && rec.Backup != nil {
+			refs = append(refs, backup.SubjectRef{Kind: "service", Name: v.Name})
+		}
+	}
+	if s.backups == nil || len(refs) == 0 {
+		return out
+	}
+	sums, err := s.backups.Summaries(refs)
+	if err != nil {
+		return out // the list is worth more than the summary
+	}
+	for i, v := range list {
+		if sum, ok := sums["service/"+v.Name]; ok {
+			out[i].Backup = &sum
+		}
+	}
+	return out
+}
+
+// handleServiceCreate handles POST /services. A "backup" object is the
+// schedule the person saw and kept in the create form; it is checked before
+// anything is created and saved only once the service is accepted.
 func (s *Server) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
-	var req services.CreateRequest
+	var req struct {
+		services.CreateRequest
+		Backup *backup.Policy `json:"backup"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	v, err := s.services.Create(viewCtx(r), req)
+	pol, ok := s.checkCreateBackup(w, r, req.CreateRequest, req.Backup)
+	if !ok {
+		return
+	}
+	v, err := s.services.Create(viewCtx(r), req.CreateRequest)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSONStatus(w, http.StatusAccepted, v)
+	out := struct {
+		services.View
+		BackupPolicy *backup.PolicyView `json:"backup_policy,omitempty"`
+		BackupError  string             `json:"backup_error,omitempty"`
+	}{View: v}
+	if pol != nil {
+		pv, perr := s.backups.SetPolicy("service", v.Name, *pol)
+		if perr != nil {
+			s.logBackup("backups: the schedule of new service %q was not saved: %v", v.Name, perr)
+			out.BackupError = "The service was created, but its backup schedule could not be saved. Set it up in Backups."
+		} else {
+			out.BackupPolicy = &pv
+		}
+	}
+	writeJSONStatus(w, http.StatusAccepted, out)
+}
+
+// checkCreateBackup judges the schedule sent with a create. It returns the
+// one to save, or nil when none was asked for; a schedule is saved only when
+// the client sent one switched on. When it answers false the response is sent.
+func (s *Server) checkCreateBackup(w http.ResponseWriter, r *http.Request, req services.CreateRequest, p *backup.Policy) (*backup.Policy, bool) {
+	if p == nil || !p.Enabled {
+		return nil, true
+	}
+	if !s.isSession(r) {
+		http.Error(w, sessionOnlyMessage, http.StatusForbidden)
+		return nil, false
+	}
+	if s.backups == nil {
+		http.Error(w, "backups are unavailable on this host", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	name := strings.TrimSpace(req.Name)
+	rec, known := services.RecipeByID(req.Recipe)
+	if !known || backup.CheckName("service", name) != nil {
+		return nil, true // the create says what is wrong with the request
+	}
+	if rec.Backup == nil {
+		http.Error(w, "That service cannot be backed up.", http.StatusUnprocessableEntity)
+		return nil, false
+	}
+	pol := *p
+	pol.Paused = false
+	if err := pol.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return nil, false
+	}
+	if err := s.backups.CheckPolicy("service", name, pol); err != nil {
+		s.writeBackupError(w, err)
+		return nil, false
+	}
+	return &pol, true
 }
 
 // handleServiceGet handles GET /services/{name}.
@@ -79,13 +174,55 @@ func (s *Server) handleServiceGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleServiceDelete handles DELETE /services/{name}: the service and every
-// VM it made, disks included.
+// VM it made, disks included. Its schedule goes with it and its backups stay,
+// unless the body asks, as the delete form's tick does, for them to go too.
 func (s *Server) handleServiceDelete(w http.ResponseWriter, r *http.Request) {
-	if err := s.services.Delete(r.Context(), r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	var body struct {
+		DeleteBackups bool   `json:"delete_backups"`
+		Confirm       string `json:"confirm"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid request: the fields are delete_backups and confirm", http.StatusBadRequest)
+		return
+	}
+	if body.DeleteBackups {
+		switch {
+		case !s.isSession(r):
+			http.Error(w, sessionOnlyMessage, http.StatusForbidden)
+			return
+		case s.backups == nil:
+			http.Error(w, "backups are unavailable on this host", http.StatusServiceUnavailable)
+			return
+		case body.Confirm != name:
+			http.Error(w, "to delete its backups too, type the service's name", http.StatusBadRequest)
+			return
+		}
+	}
+	if err := s.services.Delete(r.Context(), name); err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	s.dropPolicy("service", name)
+	if !body.DeleteBackups {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// The service is gone either way; a browser that hangs up must not leave half of it.
+	res, err := s.backups.DeleteSubject(context.WithoutCancel(r.Context()), "service", name)
+	out := map[string]any{"deleted_backups": res.Deleted}
+	switch {
+	case errors.Is(err, backup.ErrBusy):
+		out["backups_problem"] = "A backup of it is still running, so its backups were kept."
+	case err != nil:
+		s.logBackup("backups: deleting the backups of deleted service %q: %v", name, err)
+		out["backups_problem"] = "Its backups could not all be deleted; see the daemon's log."
+	case len(res.Left) > 0:
+		out["backups_problem"] = "Its backups on " + strings.Join(res.Left, ", ") + " could not be reached or deleted, and were kept."
+	}
+	writeJSON(w, out)
 }
 
 // handleServiceStart handles POST /services/{name}/start.

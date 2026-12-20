@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -84,6 +85,69 @@ type Guest interface {
 	// Send is Run with input on stdin, for files too large for the command
 	// line.
 	Send(ctx context.Context, ip, hostKey, cmd string, input []byte) (out string, seen string, err error)
+	// Stream is Send without the buffers: stdout is copied to stdout as it
+	// arrives and stdin is read from stdin (nil for none), so output of any
+	// size passes through. Only ctx bounds it. A command that exits non-zero
+	// yields an *ExitError.
+	Stream(ctx context.Context, ip, hostKey, cmd string, stdin io.Reader, stdout io.Writer) (seen string, err error)
+}
+
+// stderrTail is how much of a command's standard error an *ExitError keeps.
+const stderrTail = 4096
+
+// handshakeTimeout bounds connecting and authenticating; the command that
+// follows is bounded by the context alone.
+const handshakeTimeout = 30 * time.Second
+
+// ExitError is a command that ran and exited non-zero. Stderr is the last
+// stderrTail bytes of its standard error; the guest wrote them, so treat them
+// as untrusted text. It unwraps to the underlying *ssh.ExitError.
+type ExitError struct {
+	Status int
+	Stderr string
+	err    error
+}
+
+func (e *ExitError) Error() string {
+	if msg := strings.TrimSpace(e.Stderr); msg != "" {
+		return e.err.Error() + ": " + msg
+	}
+	return e.err.Error()
+}
+
+func (e *ExitError) Unwrap() error { return e.err }
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+// errWriter remembers the first error from w and calls fail on it. The SSH
+// session does not look at its stdout copy's error until the command has
+// exited, so without the callback a full disk would leave the command blocked
+// on a window nobody reads.
+type errWriter struct {
+	w    io.Writer
+	fail func()
+	err  error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	n, err := e.w.Write(p)
+	if err != nil && e.err == nil {
+		e.err = err
+		e.fail()
+	}
+	return n, err
 }
 
 type sshGuest struct {
@@ -96,7 +160,24 @@ func (g *sshGuest) Run(ctx context.Context, ip, hostKey, cmd string) (string, st
 	return g.Send(ctx, ip, hostKey, cmd, nil)
 }
 
+// Send keeps the 30 s default Run has always had, for callers whose context
+// carries no deadline.
 func (g *sshGuest) Send(ctx context.Context, ip, hostKey, cmd string, input []byte) (string, string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	var stdin io.Reader
+	if input != nil {
+		stdin = bytes.NewReader(input)
+	}
+	var out bytes.Buffer
+	seen, err := g.Stream(ctx, ip, hostKey, cmd, stdin, &out)
+	return out.String(), seen, err
+}
+
+func (g *sshGuest) Stream(ctx context.Context, ip, hostKey, cmd string, stdin io.Reader, stdout io.Writer) (string, error) {
 	var seen string
 	config := &ssh.ClientConfig{
 		User: serviceUser,
@@ -117,41 +198,65 @@ func (g *sshGuest) Send(ctx context.Context, ip, hostKey, cmd string, input []by
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	// One deadline bounds the handshake and the command: the context's if it
-	// has one (draining a node takes long), otherwise 30 s.
-	deadline := time.Now().Add(30 * time.Second)
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	}
-	conn.SetDeadline(deadline) //nolint:errcheck // a failure shows up as a read error
 
+	// Closing the connection is what unblocks every read and write below, so
+	// cancellation and a failing writer both end up here.
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(runCtx, func() { conn.Close() }) //nolint:errcheck
+	defer stop()
+
+	conn.SetDeadline(time.Now().Add(handshakeTimeout)) //nolint:errcheck // a failure shows up as a read error
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
 	if err != nil {
 		conn.Close() //nolint:errcheck
-		return "", seen, err
+		return seen, ctxOr(ctx, err)
 	}
+	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	client := ssh.NewClient(c, chans, reqs)
 	defer client.Close() //nolint:errcheck
 
 	session, err := client.NewSession()
 	if err != nil {
-		return "", seen, err
+		return seen, ctxOr(ctx, err)
 	}
 	defer session.Close() //nolint:errcheck
 
-	var stdout, stderr bytes.Buffer
-	session.Stdout = &stdout
-	session.Stderr = &stderr
-	if input != nil {
-		session.Stdin = bytes.NewReader(input)
+	out := &errWriter{w: stdout, fail: cancel}
+	stderr := &tailBuffer{max: stderrTail}
+	session.Stdout = out
+	session.Stderr = stderr
+	if stdin != nil {
+		session.Stdin = stdin
 	}
-	if err := session.Run(cmd); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return stdout.String(), seen, fmt.Errorf("%w: %s", err, msg)
-		}
-		return stdout.String(), seen, err
+	err = session.Run(cmd)
+	if out.err != nil {
+		return seen, out.err
 	}
-	return stdout.String(), seen, nil
+	if err == nil {
+		return seen, nil
+	}
+	if ctx.Err() != nil {
+		return seen, ctx.Err()
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		return seen, &ExitError{Status: exit.ExitStatus(), Stderr: string(stderr.buf), err: err}
+	}
+	if msg := strings.TrimSpace(string(stderr.buf)); msg != "" {
+		return seen, fmt.Errorf("%w: %s", err, msg)
+	}
+	return seen, err
+}
+
+// ctxOr reports the context's error when it is why err happened: the closed
+// connection otherwise surfaces as an opaque "use of closed network
+// connection".
+func ctxOr(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }

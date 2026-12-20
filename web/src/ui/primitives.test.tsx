@@ -166,3 +166,45 @@ describe('Tabs', () => {
     expect(screen.getAllByRole('tab').filter(t => t.tabIndex === 0)).toHaveLength(1);
   });
 });
+
+describe('ConfirmDialog with confirmText', () => {
+  function open(onConfirm = vi.fn()) {
+    render(
+      <ConfirmDialog title="Delete backups" confirmLabel="Delete backups" confirmText="delete" onConfirm={onConfirm} onCancel={() => {}} />,
+    );
+    return { onConfirm, button: screen.getByRole('button', { name: 'Delete backups' }), field: screen.getByRole('textbox') };
+  }
+
+  it('stays disabled until the word is typed exactly, and goes back when it changes', async () => {
+    const user = userEvent.setup();
+    const { button, field } = open();
+    expect(button).toBeDisabled();
+    for (const wrong of ['dele', 'Delete', 'delete ', 'deletee']) {
+      await user.clear(field);
+      await user.type(field, wrong);
+      expect(button).toBeDisabled();
+    }
+    await user.clear(field);
+    await user.type(field, 'delete');
+    expect(button).toBeEnabled();
+    await user.type(field, 'x');
+    expect(button).toBeDisabled();
+  });
+
+  it('names the word it wants, takes focus in the field, and Enter confirms only once it matches', async () => {
+    const user = userEvent.setup();
+    const { onConfirm, field } = open();
+    expect(screen.getByText('delete', { selector: 'strong, code, b' })).toBeInTheDocument();
+    expect(field).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onConfirm).not.toHaveBeenCalled();
+    await user.type(field, 'delete{Enter}');
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('without confirmText there is no field and the button is live', () => {
+    render(<ConfirmDialog title="Delete" confirmLabel="Delete" onConfirm={() => {}} onCancel={() => {}} />);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+  });
+});

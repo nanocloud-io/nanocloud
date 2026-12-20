@@ -88,3 +88,45 @@ describe('Sidebar services', () => {
     expect(screen.queryByRole('navigation', { name: 'Your services' })).not.toBeInTheDocument();
   });
 });
+
+describe('Sidebar backups', () => {
+  const base = {
+    view: 'dashboard' as const,
+    onNavigate: vi.fn(),
+    onNewVM: vi.fn(),
+    cpuPercent: 0,
+    memUsedGb: 0,
+    memTotalGb: 0,
+    hostname: 'h',
+  };
+
+  it('has a Backups link between Images and Settings, and no count when nothing needs you', async () => {
+    const onNavigate = vi.fn();
+    render(<Sidebar {...base} onNavigate={onNavigate} />);
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    expect(
+      within(nav)
+        .getAllByRole('button')
+        .map(b => b.getAttribute('aria-label') ?? b.textContent),
+    ).toEqual(['Services', 'Virtual machines', 'Images', 'Backups', 'Settings']);
+    expect(within(nav).getByRole('button', { name: 'Backups' })).not.toHaveTextContent(/\d/);
+    await userEvent.setup().click(within(nav).getByRole('button', { name: 'Backups' }));
+    expect(onNavigate).toHaveBeenCalledWith('backups');
+  });
+
+  it('a count of zero is no badge at all', () => {
+    render(<Sidebar {...base} backupsNeedYou={{ count: 0, failing: false }} />);
+    expect(screen.getByRole('button', { name: 'Backups' })).not.toHaveTextContent(/\d/);
+  });
+
+  it('shows how many things need you, in words for a screen reader, red when one is failing', () => {
+    const { rerender } = render(<Sidebar {...base} backupsNeedYou={{ count: 3, failing: true }} />);
+    const link = screen.getByRole('button', { name: /Backups/ });
+    expect(link).toHaveTextContent('3');
+    expect(link).toHaveAccessibleName('Backups, 3 need you');
+    expect(within(link).getByText('3')).toHaveAttribute('data-tone', 'danger');
+    rerender(<Sidebar {...base} backupsNeedYou={{ count: 1, failing: false }} />);
+    expect(screen.getByRole('button', { name: /Backups/ })).toHaveAccessibleName('Backups, 1 needs you');
+    expect(screen.getByText('1')).toHaveAttribute('data-tone', 'alert');
+  });
+});

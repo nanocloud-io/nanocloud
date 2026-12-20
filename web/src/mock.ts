@@ -29,6 +29,23 @@ import type {
   UpdateStatus,
   Settings,
   APIToken,
+  BackupDestination,
+  BackupHealth,
+  BackupItem,
+  BackupJob,
+  BackupList,
+  BackupOverview,
+  BackupPolicy,
+  BackupPolicyBody,
+  BackupPreview,
+  BackupProposal,
+  BackupRestoreStarted,
+  ServiceDeleteResult,
+  BackupUndo,
+  BackupKeep,
+  BackupWhen,
+  BackupSubject,
+  BackupTestResult,
 } from './types';
 
 export const MOCK_VMS: VM[] = [
@@ -315,6 +332,32 @@ export const MOCK_EVENTS: NanoEvent[] = [
     kind: 'vm.redefined',
     vm: 'web-01',
     message: 'rebuilt from its spec and started (attempt 1/6)',
+  },
+  {
+    seq: 8,
+    at: new Date(Date.now() - 4 * 3600_000).toISOString(),
+    level: 'info',
+    kind: 'backup.succeeded',
+    vm: 'pg-dev',
+    message: 'backed up',
+    detail: '2.1 MB, test restore passed',
+  },
+  {
+    seq: 9,
+    at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    level: 'error',
+    kind: 'backup.failed',
+    vm: 'cache-db',
+    message: 'backup failed',
+    detail: "Not mounted: /mnt/nas is there but the disk behind it isn't.",
+  },
+  {
+    seq: 10,
+    at: new Date(Date.now() - 2 * 3600_000 + 60_000).toISOString(),
+    level: 'warn',
+    kind: 'backup.at_risk',
+    vm: 'cache-db',
+    message: 'has failed 3 nights in a row',
   },
 ];
 
@@ -1319,6 +1362,15 @@ export function applyMockServiceChange(
     };
     svc.endpoints = mockEndpoints(svc);
     MOCK_SERVICES.push(svc);
+    // The schedule the launch form sent along is saved with the service.
+    const wanted = args.payload?.backup;
+    if (wanted?.enabled) {
+      try {
+        mockSetPolicy('service', args.name, wanted);
+      } catch (e) {
+        return { ...svc, backup_error: e instanceof Error ? e.message : String(e) };
+      }
+    }
     return { ...svc };
   }
   if (i < 0) throw new Error(`there is no service named "${args.name}"`);
@@ -1413,3 +1465,655 @@ export const MOCK_UPDATE_STATUS: UpdateStatus = {
   available: true,
   checked_at: '2026-11-13T08:00:00Z',
 };
+
+// Backups: one subject in every state the chip can be in, and the awkward ones
+// (a 60-character name, a full destination, one that cannot be reached, deleted
+// subjects), so the design can be judged before there is a daemon. Times are
+// relative to now so "4h ago" stays four hours ago.
+
+const GB = 1024 ** 3;
+const HOUR = 3600;
+// The longest a service may be called is 40 characters, and a VM 63.
+const LONG_SERVICE = 'analytics-warehouse-prod-eu-west-reports';
+const LONG_VM = 'analytics-warehouse-production-eu-west-reporting-box-01-main';
+
+// The destinations are kept between calls so that adding, moving and removing
+// one in the mock sticks, like the daemon.
+let mockDestinationList: BackupDestination[] | null = null;
+function mockDestinations(): BackupDestination[] {
+  return (mockDestinationList ??= buildMockDestinations());
+}
+
+function buildMockDestinations(): BackupDestination[] {
+  const base = { type: 'folder', non_local: false, space_known: true, used_by: [] as string[], secrets: {} };
+  const list: (Omit<BackupDestination, 'last_test'> & { problem?: string })[] = [
+    {
+      ...base,
+      name: 'this-disk',
+      path: '/var/lib/nano-cloud/backups',
+      level: 1,
+      level_word: 'Same disk only',
+      free_bytes: 179 * GB,
+      total_bytes: 220 * GB,
+      used_by: ['pg-dev', 'orders-db', LONG_SERVICE],
+    },
+    {
+      ...base,
+      name: 'nas',
+      path: '/mnt/nas/nanocloud',
+      level: 3,
+      level_word: 'Another device',
+      non_local: true,
+      free_bytes: 3.6 * 1024 * GB,
+      total_bytes: 3.6 * 1024 * GB + 18 * GB,
+      used_by: ['cache-db', 'staging-db'],
+    },
+    // Full: nothing more fits, and the sentence about it must still fit a phone.
+    {
+      ...base,
+      name: 'usb-backup',
+      path: '/mnt/usb-backup',
+      level: 2,
+      level_word: 'Second disk',
+      free_bytes: 0,
+      total_bytes: 500 * GB,
+      used_by: ['new-db'],
+    },
+    {
+      ...base,
+      name: 'old-nas',
+      path: '/mnt/old-nas/nanocloud',
+      level: 3,
+      level_word: 'Another device',
+      non_local: true,
+      free_bytes: 0,
+      total_bytes: 0,
+      space_known: false,
+      problem: "Not mounted: /mnt/old-nas is there but the disk behind it isn't.",
+    },
+  ];
+  return list.map(d => ({
+    ...d,
+    last_test: { ok: !d.problem, message: d.problem ?? 'Writable and readable.', at_unix: Math.floor(Date.now() / 1000) - 120 },
+  }));
+}
+
+function mockBackupItems(name: string, count: number, now: number, dests: string[]): BackupItem[] {
+  return Array.from({ length: count }, (_, i) => {
+    const started = now - i * 24 * HOUR - 4 * HOUR;
+    const day = new Date(started * 1000).toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    const verify = i % 17 === 5 ? ('not_verified' as const) : ('verified' as const);
+    const item: BackupItem = {
+      id: `${day}-${(i * 2654435761 + name.length).toString(16).slice(-4).padStart(4, '0')}`,
+      destination: dests[i % dests.length],
+      trusted: true,
+      good: true,
+      started_unix: started,
+      finished_unix: started + 70,
+      trigger: i % 29 === 3 ? 'manual' : i % 31 === 7 ? 'before-restore' : 'schedule',
+      bytes: Math.round(2.1 * 1024 ** 2 + i * 1024),
+      counts: { tables: 14, rows_estimate: 1_200_000 + i * 500 },
+      includes: 'The app database: its tables, data, indexes, functions and triggers.',
+      excludes: 'Users and passwords, other databases on this server, server settings and anything else on the machine.',
+      verify: {
+        format: 1,
+        result: verify,
+        reason: verify === 'not_verified' ? 'there was not room in the VM' : undefined,
+        verified_unix: started + 180,
+        duration_ms: 108_000,
+      },
+    };
+    return item;
+  });
+}
+
+const MOCK_SUBJECT_BASE = {
+  held: {},
+  busy: false,
+  job: null,
+  backupable: true,
+  deleted: false,
+  last_run_unix: 0,
+  last_failed_unix: 0,
+  last_error: '',
+  failures: 0,
+};
+
+// Schedules saved in the mock, by "kind/name", laid over the fixed subjects.
+const mockPolicies = new Map<string, BackupPolicy>();
+const mockRunning = new Set<string>();
+// Services deleted in this visit: whether their backups were kept or deleted too.
+const mockForgotten = new Map<string, 'kept' | 'backups'>();
+
+// A restore in the mock moves a step every 1.5 s and then settles: a replace
+// leaves something to undo, a copy leaves a database to drop, an undo clears.
+interface MockRestoreJob {
+  mode: 'replace' | 'copy' | 'undo';
+  id: string;
+  copy?: string;
+  started: number;
+}
+const MOCK_STEP_MS = 1500;
+const mockRestoreJobs = new Map<string, MockRestoreJob>();
+const mockUndos = new Map<string, BackupUndo>();
+const mockCopies = new Set<string>();
+const restoreSteps = (j: MockRestoreJob) => (j.mode === 'copy' ? ['fetch', 'restore'] : ['fetch', 'before', 'restore']);
+
+function settleRestores(): void {
+  const now = Date.now();
+  for (const [key, j] of mockRestoreJobs) {
+    if (now - j.started < restoreSteps(j).length * MOCK_STEP_MS) continue;
+    mockRestoreJobs.delete(key);
+    if (j.mode === 'replace') {
+      mockUndos.set(key, {
+        backup_id: '20261202T094200Z-be0f',
+        destination: 'this-disk',
+        restored_id: j.id,
+        at_unix: Math.floor(now / 1000),
+      });
+    } else if (j.mode === 'copy' && j.copy) {
+      mockCopies.add(`${key}/${j.copy}`);
+    } else if (j.mode === 'undo') {
+      mockUndos.delete(key);
+    }
+  }
+}
+
+export function mockBackupOverview(): BackupOverview {
+  settleRestores();
+  const all = mockFullBackupOverview();
+  // A database launched in this visit is a thing to back up like any other.
+  for (const svc of MOCK_SERVICES) {
+    if (['postgres', 'mysql'].includes(svc.recipe) && !all.subjects.some(s => s.kind === 'service' && s.name === svc.name)) {
+      all.subjects.push({
+        kind: 'service',
+        name: svc.name,
+        policy: null,
+        health: 'none',
+        last_ok_unix: 0,
+        last_ok_id: '',
+        last_run_unix: 0,
+        last_failed_unix: 0,
+        last_error: '',
+        failures: 0,
+        last_good: null,
+        held: {},
+        busy: false,
+        job: null,
+        recipe: svc.recipe,
+        backupable: true,
+        deleted: false,
+      });
+    }
+  }
+  all.subjects = all.subjects.filter(s => !(mockForgotten.get(`${s.kind}/${s.name}`) === 'backups'));
+  for (const s of all.subjects) {
+    if (mockForgotten.get(`${s.kind}/${s.name}`) === 'kept') {
+      s.deleted = true;
+      s.backupable = false;
+      s.reason = 'It no longer exists. Its backups are kept.';
+    }
+  }
+  for (const s of all.subjects) {
+    const key = `${s.kind}/${s.name}`;
+    s.policy = mockPolicies.get(key) ?? s.policy;
+    const restoring = mockRestoreJobs.get(key);
+    if (restoring) {
+      const steps = restoreSteps(restoring);
+      const at = Math.min(steps.length - 1, Math.floor((Date.now() - restoring.started) / MOCK_STEP_MS));
+      s.busy = true;
+      s.job = {
+        id: 'j-mock-r',
+        kind: s.kind,
+        action: 'restore',
+        subject: s.name,
+        trigger: 'manual',
+        state: 'running',
+        steps,
+        step: steps[at],
+        bytes: 0,
+        attempt: 1,
+        queued_unix: Math.floor(restoring.started / 1000),
+        started_unix: Math.floor(restoring.started / 1000),
+        mode: restoring.mode,
+        copy: restoring.copy,
+      };
+    }
+    // A backup asked for now shows as running for a few seconds.
+    if (mockRunning.has(key)) {
+      s.busy = true;
+      s.job = {
+        id: 'j-mock',
+        kind: s.kind,
+        action: 'backup',
+        subject: s.name,
+        trigger: 'manual',
+        state: 'running',
+        steps: ['dump', 'upload', 'sign', 'commit', 'verify'],
+        step: 'dump',
+        bytes: 0.4 * 1024 ** 3,
+        attempt: 1,
+        queued_unix: Math.floor(Date.now() / 1000) - 5,
+        started_unix: Math.floor(Date.now() / 1000) - 5,
+      };
+    }
+  }
+  // ?backups=empty or ?backups=good shows the page before anything is set up,
+  // and with everything fine on one disk; the default is every state at once.
+  const variant = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('backups');
+  if (variant !== 'empty' && variant !== 'good') return all;
+  const subjects = all.subjects
+    .filter(s => ['pg-dev', 'orders-db'].includes(s.name))
+    .map(s =>
+      variant === 'good'
+        ? { ...s, job: null, busy: false }
+        : {
+            ...s,
+            policy: mockPolicies.get(`${s.kind}/${s.name}`) ?? null,
+            health: 'none' as const,
+            last_ok_unix: 0,
+            last_ok_id: '',
+            last_good: null,
+            held: {},
+            job: null,
+            busy: false,
+          },
+    );
+  const counts: Record<BackupHealth, number> = { none: 0, ok: 0, stale: 0, failing: 0, at_risk: 0 };
+  for (const s of subjects) counts[s.health]++;
+  return { subjects, destinations: all.destinations.slice(0, 1), jobs: [], counts, deleted_use: [] };
+}
+
+function mockFullBackupOverview(): BackupOverview {
+  const now = Math.floor(Date.now() / 1000);
+  const dests = mockDestinations();
+  const nightly: BackupPolicy['when'] = { every: 'day', at: '04:00' };
+  const policy = (name: string, over: Partial<BackupPolicy> = {}): BackupPolicy => ({
+    subject: `service/${name}`,
+    enabled: true,
+    when: nightly,
+    destination: 'this-disk',
+    keep: { daily: 7, weekly: 4, monthly: 3 },
+    paused: false,
+    sentence: 'Every night at 04:00 · keep 7 daily, 4 weekly, 3 monthly',
+    ...over,
+  });
+  const good = (name: string, ago: number, over: Partial<BackupItem> = {}): BackupItem => ({
+    ...mockBackupItems(name, 1, now - ago + 4 * HOUR, ['this-disk'])[0],
+    ...over,
+  });
+  const job = (action: BackupJob['action'], state: BackupJob['state'], over: Partial<BackupJob> = {}): BackupJob => ({
+    id: `j-${Math.abs(over.bytes ?? 0)
+      .toString(16)
+      .padStart(8, '0')}`,
+    kind: 'service',
+    action,
+    subject: '',
+    trigger: 'schedule',
+    state,
+    steps: ['dump', 'upload', 'sign', 'commit', 'verify'],
+    bytes: 0,
+    attempt: 1,
+    queued_unix: now - 90,
+    started_unix: state === 'running' ? now - 60 : undefined,
+    ...over,
+  });
+  const subject = (name: string, over: Partial<BackupSubject>): BackupSubject => ({
+    kind: 'service',
+    name,
+    policy: policy(name),
+    health: 'ok',
+    last_ok_unix: 0,
+    last_ok_id: '',
+    last_good: null,
+    recipe: 'postgres',
+    ...MOCK_SUBJECT_BASE,
+    ...over,
+  });
+
+  const subjects: BackupSubject[] = [
+    subject('pg-dev', {
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('pg-dev', 4 * HOUR),
+      held: { 'this-disk': { backups: 99, bytes: 210 * 1024 ** 2, oldest_unix: now - 99 * 24 * HOUR } },
+    }),
+    subject('orders-db', {
+      recipe: 'mysql',
+      policy: policy('orders-db', { destination: 'this-disk' }),
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('orders-db', 4 * HOUR, {
+        verify: { format: 1, result: 'not_verified', reason: 'there was not room in the VM', verified_unix: now, duration_ms: 0 },
+      }),
+    }),
+    subject('reports-db', {
+      last_ok_unix: now - 28 * HOUR,
+      last_good: good('reports-db', 28 * HOUR),
+      busy: true,
+      job: job('backup', 'running', { subject: 'reports-db', bytes: 1.3 * GB, step: 'dump' }),
+    }),
+    subject('billing-db', {
+      last_ok_unix: now - 27 * HOUR,
+      last_good: good('billing-db', 27 * HOUR),
+      busy: true,
+      job: job('backup', 'queued', { subject: 'billing-db' }),
+    }),
+    subject(LONG_SERVICE, { health: 'stale', last_ok_unix: now - 3 * 24 * HOUR, last_good: good(LONG_SERVICE, 3 * 24 * HOUR) }),
+    subject('cache-db', {
+      health: 'at_risk',
+      failures: 3,
+      policy: policy('cache-db', { destination: 'nas' }),
+      last_ok_unix: now - 3 * 24 * HOUR - 6 * HOUR,
+      last_good: good('cache-db', 3 * 24 * HOUR + 6 * HOUR),
+      last_failed_unix: now - 2 * HOUR,
+      last_run_unix: now - 2 * HOUR,
+      last_error: "Not mounted: /mnt/nas is there but the disk behind it isn't.",
+    }),
+    subject('staging-db', {
+      policy: policy('staging-db', { paused: true, destination: 'nas' }),
+      last_ok_unix: now - 6 * 24 * HOUR,
+      last_good: good('staging-db', 6 * 24 * HOUR),
+    }),
+    subject('new-db', { health: 'none', policy: policy('new-db', { destination: 'usb-backup' }) }),
+    subject('scratch-db', { health: 'none', policy: null }),
+    subject('restore-demo', {
+      last_ok_unix: now - 4 * HOUR,
+      last_good: good('restore-demo', 4 * HOUR),
+      busy: true,
+      job: job('restore', 'running', { subject: 'restore-demo', steps: ['fetch', 'before', 'restore'], step: 'restore', mode: 'replace' }),
+    }),
+    ...['dev-box', LONG_VM].map(name => ({
+      ...subject(name, { health: 'none', policy: null, recipe: undefined }),
+      kind: 'vm' as const,
+      backupable: false,
+      reason: 'VM backups are not available in this version yet.',
+    })),
+    ...['old-crm-db', 'temp-migration-db'].map((name, i) =>
+      subject(name, {
+        deleted: true,
+        backupable: false,
+        policy: null,
+        reason: 'It no longer exists. Its backups are kept.',
+        last_ok_unix: now - (40 + i * 50) * 24 * HOUR,
+        last_good: good(name, (40 + i * 50) * 24 * HOUR),
+        held: { 'this-disk': { backups: 12 - i * 5, bytes: (3 - i) * GB, oldest_unix: now - 120 * 24 * HOUR } },
+      }),
+    ),
+  ];
+
+  const counts: Record<BackupHealth, number> = { none: 0, ok: 0, stale: 0, failing: 0, at_risk: 0 };
+  for (const s of subjects) counts[s.health]++;
+  return {
+    subjects,
+    destinations: dests,
+    jobs: subjects.flatMap(s => (s.job ? [s.job] : [])),
+    counts,
+    deleted_use: [{ destination: 'this-disk', subjects: 2, backups: 19, bytes: 4 * GB, oldest_unix: now - 120 * 24 * HOUR, nag: false }],
+  };
+}
+
+// mockBackupsOf is one subject's backups: ninety-nine for pg-dev, a few for
+// anything else that has been backed up, none for what never has.
+export function mockBackupsOf(kind: string, name: string): BackupList {
+  settleRestores();
+  const now = Math.floor(Date.now() / 1000);
+  const subject = mockFullBackupOverview().subjects.find(s => s.kind === kind && s.name === name);
+  const count = name === 'pg-dev' ? 99 : subject?.last_ok_unix ? 3 : 0;
+  const where = name === 'pg-dev' ? ['this-disk', 'this-disk', 'nas'] : [subject?.policy?.destination ?? 'this-disk'];
+  const backups = mockBackupItems(name, count, now, where);
+  if (name === 'pg-dev') {
+    // A backup the box cannot vouch for shows only its id and why.
+    backups[40] = {
+      id: backups[40].id,
+      destination: backups[40].destination,
+      trusted: false,
+      good: false,
+      problem: "This backup's record was not signed by this box, so it cannot be restored.",
+    };
+  }
+  return {
+    backups,
+    truncated: false,
+    unreachable: name === 'cache-db' ? ['old-nas'] : [],
+    replace: subject?.recipe === 'mysql' ? 'window' : subject?.recipe ? 'swap' : '',
+    undo: mockUndos.get(`${kind}/${name}`) ?? null,
+  };
+}
+
+const MOCK_NON_LOCAL =
+  "This disk can be carried away or is shared over the network, so its backups must be encrypted. Nano Cloud can't encrypt backups yet in this version.";
+
+function mockBadPath(path: string): void {
+  if (!path.startsWith('/') || path === '/') throw new Error('path must be an absolute folder other than /');
+}
+
+// mockTestDestination answers the way the daemon does for the paths a person
+// is likely to try: a second disk, a network share, a folder the service's
+// sandbox refuses, and one whose disk is not mounted.
+export function mockTestDestination(target: { name: string } | { path: string }): BackupTestResult {
+  const now = Math.floor(Date.now() / 1000);
+  const base = {
+    ok: false,
+    at_unix: now,
+    level: 0,
+    level_word: 'Not backed up',
+    non_local: false,
+    free_bytes: 0,
+    total_bytes: 0,
+    space_known: false,
+  };
+  if ('name' in target) {
+    const d = mockDestinations().find(x => x.name === target.name);
+    if (!d) throw new Error('there is no destination of that name');
+    return d.problem
+      ? { ...base, message: d.problem }
+      : {
+          ...base,
+          ok: true,
+          message: 'Writable and readable.',
+          level: d.level,
+          level_word: d.level_word,
+          free_bytes: d.free_bytes,
+          total_bytes: d.total_bytes,
+          space_known: d.space_known,
+        };
+  }
+  const path = target.path;
+  mockBadPath(path);
+  if (/^\/(root|etc|usr)(\/|$)/.test(path)) {
+    return {
+      ...base,
+      message: `nano-cloud cannot write to ${path}: permission denied. If the directory is fine, the service's sandbox is refusing it; allow it with:\n  sudo systemctl edit nanocloud   # add the two lines:\n  [Service]\n  ReadWritePaths=${path}\nthen: sudo systemctl restart nanocloud`,
+    };
+  }
+  if (/^\/(mnt\/(nas|share)|media|net)(\/|$)/.test(path))
+    return { ...base, message: MOCK_NON_LOCAL, non_local: true, level: 3, level_word: 'Another device' };
+  if (path.startsWith('/mnt/unmounted'))
+    return { ...base, message: "The folder is there but the disk behind it isn't mounted. Nothing was written." };
+  const second = path.startsWith('/mnt/') || path.startsWith('/srv/');
+  return {
+    ...base,
+    ok: true,
+    message: 'Writable and readable.',
+    level: second ? 2 : 1,
+    level_word: second ? 'Second disk' : 'Same disk only',
+    free_bytes: 400 * GB,
+    total_bytes: 1024 * GB,
+    space_known: true,
+  };
+}
+
+export function mockSaveDestination(name: string, path: string, create: boolean): BackupDestination {
+  mockBadPath(path);
+  const list = mockDestinations();
+  const at = list.findIndex(d => d.name === name);
+  if (create && at >= 0) throw new Error('A destination with that name already exists.');
+  if (!create && (at < 0 || name === 'this-disk'))
+    throw new Error(at < 0 ? 'there is no destination of that name' : 'This disk is built in and cannot be changed.');
+  const t = mockTestDestination({ path });
+  if (!t.ok) throw new Error(t.message);
+  const d: BackupDestination = {
+    name,
+    type: 'folder',
+    path,
+    level: t.level,
+    level_word: t.level_word,
+    non_local: t.non_local,
+    free_bytes: t.free_bytes,
+    total_bytes: t.total_bytes,
+    space_known: t.space_known,
+    used_by: at >= 0 ? list[at].used_by : [],
+    secrets: {},
+    last_test: { ok: true, message: t.message, at_unix: t.at_unix },
+  };
+  if (at >= 0) list[at] = d;
+  else list.push(d);
+  return d;
+}
+
+export function mockRemoveDestination(name: string): void {
+  const list = mockDestinations();
+  const at = list.findIndex(d => d.name === name);
+  if (name === 'this-disk') throw new Error('This disk is built in and cannot be removed.');
+  if (at < 0) throw new Error('there is no destination of that name');
+  const users = list[at].used_by;
+  if (users.length > 0) throw new Error(`Used by ${users.length} schedules: ${users.join(', ')}. Move them first.`);
+  list.splice(at, 1);
+}
+
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+// mockSentence is the daemon's Describe, for the mock only.
+function mockSentence(when: BackupWhen, keep: BackupKeep): string {
+  const day =
+    when.every === 'week' && when.days?.[0]
+      ? `Every ${{ mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' }[when.days[0]] ?? ''}`
+      : 'Every night';
+  const kept = [`${keep.daily} daily`, `${keep.weekly} weekly`, `${keep.monthly} monthly`].filter(k => !k.startsWith('0 '));
+  return `${day} at ${when.at}${kept.length ? `, keep ${kept.join(', ')}` : ''}`;
+}
+
+function mockCheckSchedule(when: BackupWhen, keep: BackupKeep): void {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(when.at)) throw new Error('The time is hours and minutes, such as 04:00.');
+  if (when.every === 'week' && (when.days ?? []).length !== 1) throw new Error('A weekly schedule names one day.');
+  if ([keep.daily, keep.weekly, keep.monthly].some(n => !Number.isInteger(n) || n < 0)) throw new Error('Keep counts cannot be negative.');
+  if (keep.daily + keep.weekly + keep.monthly === 0) throw new Error('At least one of daily, weekly or monthly must be above zero.');
+}
+
+// mockPreviewPolicy stands in for the daemon's scheduler: the next five runs.
+export function mockPreviewPolicy(when: BackupWhen, keep: BackupKeep): BackupPreview {
+  mockCheckSchedule(when, keep);
+  const [h, m] = when.at.split(':').map(Number);
+  const now = new Date();
+  const runs: BackupPreview['runs'] = [];
+  for (let i = 0; runs.length < 5 && i < 60; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m);
+    if (d <= now) continue;
+    if (when.every === 'week' && WEEKDAYS[d.getDay()] !== when.days?.[0]) continue;
+    runs.push({ at: d.toISOString(), unix: Math.floor(d.getTime() / 1000) });
+  }
+  return {
+    sentence: mockSentence(when, keep),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    utc_offset_seconds: -now.getTimezoneOffset() * 60,
+    runs,
+  };
+}
+
+export function mockSetPolicy(kind: string, name: string, policy: BackupPolicyBody): BackupPolicy {
+  mockCheckSchedule(policy.when, policy.keep);
+  if (!mockDestinations().some(d => d.name === policy.destination && !d.problem))
+    throw new Error('There is no destination with that name.');
+  const saved: BackupPolicy = { subject: `${kind}/${name}`, ...policy, sentence: mockSentence(policy.when, policy.keep) };
+  mockPolicies.set(`${kind}/${name}`, saved);
+  return saved;
+}
+
+export function mockBackUpNow(kind: string, name: string): { job: string } {
+  const key = `${kind}/${name}`;
+  mockRunning.add(key);
+  setTimeout(() => mockRunning.delete(key), 5000);
+  return { job: 'j-mock' };
+}
+
+export function mockPausePolicy(kind: string, name: string, paused: boolean): BackupPolicy {
+  const key = `${kind}/${name}`;
+  const policy = mockPolicies.get(key) ?? mockFullBackupOverview().subjects.find(s => `${s.kind}/${s.name}` === key)?.policy;
+  if (!policy) throw new Error('that subject has no schedule');
+  const next = { ...policy, paused };
+  mockPolicies.set(key, next);
+  return next;
+}
+
+export function mockCancelJob(_id: string): void {
+  mockRunning.clear();
+}
+
+const RESTORE_BUSY = 'A backup or test restore of that is already queued or running.';
+
+export function mockRestore(name: string, id: string, mode: 'replace' | 'copy'): BackupRestoreStarted {
+  const key = `service/${name}`;
+  if (mockRestoreJobs.has(key) || mockRunning.has(key)) throw new Error(RESTORE_BUSY);
+  const now = new Date();
+  const copy =
+    mode === 'copy'
+      ? `app_restored_${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`
+      : undefined;
+  mockRestoreJobs.set(key, { mode, id, copy, started: now.getTime() });
+  const reply: BackupRestoreStarted = { job: 'j-mock-r' };
+  if (copy) {
+    reply.copy = copy;
+    reply.connect = `psql -h <host> -p <port> -U app ${copy}`;
+    reply.copy_back = `pg_dump -h <host> -p <port> -U app -t <table> ${copy} | psql -h <host> -p <port> -U app app`;
+  }
+  return reply;
+}
+
+export function mockUndoRestore(name: string): { job: string } {
+  const key = `service/${name}`;
+  const undo = mockUndos.get(key);
+  if (!undo) throw new Error('there is no restore to undo');
+  if (mockRestoreJobs.has(key) || mockRunning.has(key)) throw new Error(RESTORE_BUSY);
+  mockRestoreJobs.set(key, { mode: 'undo', id: undo.backup_id, started: Date.now() });
+  return { job: 'j-mock-r' };
+}
+
+export function mockDropCopy(name: string, db: string): void {
+  if (!/^[A-Za-z0-9_]+_restored_\d{4}_[0-9a-f]{12}$/.test(db)) throw new Error('that is not the name of a copy a restore made');
+  if (!mockCopies.delete(`service/${name}/${db}`)) throw new Error('there is no such copy');
+}
+
+// mockBackupProposal says what the daemon would offer for a recipe.
+export function mockBackupProposal(recipe: string): BackupProposal {
+  if (!['postgres', 'mysql'].includes(recipe)) return { recipe, offered: false };
+  const keep = { daily: 7, weekly: 4, monthly: 3 };
+  const when: BackupWhen = { every: 'day', at: '04:00' };
+  const first = new Date();
+  first.setHours(4, 0, 0, 0);
+  if (first <= new Date()) first.setDate(first.getDate() + 1);
+  return {
+    recipe,
+    offered: true,
+    enabled: true,
+    when,
+    keep,
+    destination: 'this-disk',
+    destination_label: 'This disk',
+    level: 1,
+    level_word: 'Same disk only',
+    usable: true,
+    sentence: mockSentence(when, keep),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    first_run: first.toISOString(),
+    first_run_unix: Math.floor(first.getTime() / 1000),
+  };
+}
+
+// mockForgetService is what deleting a service does to its backups: they stay
+// (and show as deleted) unless they were asked to go too.
+export function mockForgetService(name: string, deleteBackups: boolean): ServiceDeleteResult {
+  const key = `service/${name}`;
+  const count = deleteBackups ? mockBackupsOf('service', name).backups.length : 0;
+  mockPolicies.delete(key);
+  mockForgotten.set(key, deleteBackups ? 'backups' : 'kept');
+  return deleteBackups ? { deleted_backups: count } : {};
+}

@@ -141,3 +141,120 @@ func TestReadPurgePlanFollowsTheConfig(t *testing.T) {
 		t.Error("an unreadable config must stop the purge: its pools could hold VMs")
 	}
 }
+
+// seedHome lays out a data directory holding one VM disk and one backup, plus
+// the backup store beside the spec.
+func seedHome(t *testing.T) (home string, backup, store, disk string) {
+	t.Helper()
+	home = filepath.Join(t.TempDir(), "nano-cloud")
+	backup = filepath.Join(home, "backups", "b-1", "web", "disk.qcow2")
+	store = filepath.Join(home, "backups.json")
+	disk = filepath.Join(home, "vm-disks", "web"+storage.DiskExt)
+	for _, p := range []string{backup, store, store + ".lock", disk, filepath.Join(home, "metadata.json")} {
+		touch(t, p)
+	}
+	return home, backup, store, disk
+}
+
+func TestPurge_KeepsBackups(t *testing.T) {
+	home, backup, store, disk := seedHome(t)
+	kept, err := purgeFiles(purgePlan{home: home, stateDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{backup, store} {
+		if !exists(p) {
+			t.Errorf("purge deleted %s, which holds the backups", p)
+		}
+	}
+	for _, p := range []string{disk, filepath.Join(home, "metadata.json")} {
+		if exists(p) {
+			t.Errorf("%s survived the purge", p)
+		}
+	}
+	if len(kept) != 0 {
+		t.Errorf("kept = %v: the data directory is held by the backups, not by foreign files", kept)
+	}
+	if note := backupsNotice(purgePlan{home: home}); !strings.Contains(note, filepath.Join(home, "backups")) {
+		t.Errorf("notice %q does not name the backups folder", note)
+	}
+}
+
+func TestPurge_DeleteBackupsRemovesThem(t *testing.T) {
+	home, backup, store, _ := seedHome(t)
+	if _, err := purgeFiles(purgePlan{home: home, stateDir: home, deleteBackups: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{backup, store, home} {
+		if exists(p) {
+			t.Errorf("%s survived -delete-backups", p)
+		}
+	}
+	if note := backupsNotice(purgePlan{home: home, deleteBackups: true}); note != "" {
+		t.Errorf("notice %q after deleting the backups", note)
+	}
+}
+
+func TestPurge_DeleteBackupsNeedsTypedDelete(t *testing.T) {
+	home, _, _, _ := seedHome(t)
+	for _, c := range []struct {
+		name string
+		opts UninstallOptions
+		want bool
+	}{
+		{"typed", UninstallOptions{In: strings.NewReader("purge\ndelete\n")}, true},
+		{"typed without newline", UninstallOptions{In: strings.NewReader("purge\ndelete")}, true},
+		{"yes flag skips only the purge prompt", UninstallOptions{Yes: true, In: strings.NewReader("delete\n")}, true},
+		{"yes", UninstallOptions{In: strings.NewReader("purge\nyes\n")}, false},
+		{"y", UninstallOptions{In: strings.NewReader("purge\ny\n")}, false},
+		{"capitalised", UninstallOptions{In: strings.NewReader("purge\nDelete\n")}, false},
+		{"trailing space", UninstallOptions{In: strings.NewReader("purge\ndelete \n")}, false},
+		{"the purge word again", UninstallOptions{In: strings.NewReader("purge\npurge\n")}, false},
+		{"end of input", UninstallOptions{In: strings.NewReader("purge\n")}, false},
+		{"yes flag and end of input", UninstallOptions{Yes: true, In: strings.NewReader("")}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.opts.Purge, c.opts.DeleteBackups = true, true
+			p := purgePlan{home: home}
+			if err := confirmUninstall(c.opts, &p); err != nil {
+				t.Fatalf("a refused delete must not stop the purge: %v", err)
+			}
+			if p.deleteBackups != c.want {
+				t.Errorf("deleteBackups = %v, want %v", p.deleteBackups, c.want)
+			}
+		})
+	}
+}
+
+func TestPurge_KeepsBackupsUnlessAsked(t *testing.T) {
+	p := purgePlan{}
+	if err := confirmUninstall(UninstallOptions{Purge: true, In: strings.NewReader("purge\ndelete\n")}, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.deleteBackups {
+		t.Error("a typed delete deleted the backups although -delete-backups was not given")
+	}
+	if err := confirmUninstall(UninstallOptions{Purge: true, In: strings.NewReader("no\n")}, &p); err == nil {
+		t.Error("an unconfirmed purge went ahead")
+	}
+}
+
+func TestPurge_DeleteBackupsRefusesWithoutTTY(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts UninstallOptions
+		ok   bool
+	}{
+		{"no terminal", UninstallOptions{Purge: true, DeleteBackups: true}, false},
+		{"no terminal, yes", UninstallOptions{Purge: true, DeleteBackups: true, Yes: true}, false},
+		{"without purge", UninstallOptions{DeleteBackups: true, Interactive: true}, false},
+		{"terminal", UninstallOptions{Purge: true, DeleteBackups: true, Interactive: true}, true},
+		{"purge alone needs no terminal", UninstallOptions{Purge: true, Yes: true}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := validateUninstall(c.opts); (err == nil) != c.ok {
+				t.Errorf("validateUninstall = %v, want ok=%v", err, c.ok)
+			}
+		})
+	}
+}

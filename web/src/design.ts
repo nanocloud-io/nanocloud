@@ -61,6 +61,109 @@ export function getOS(os?: string) {
   return OS_META[(os || '').toLowerCase()] || { color: 'var(--nd-muted)', label: os || 'Linux' };
 }
 
+// BACKUP_META is the chip beside a machine's or service's status: whether it
+// is backed up. Backups are not a power state, so these are not STATUS_META
+// keys. Colour is earned: green only for a backup a restore proved, a filled
+// pill only for what needs the person (failed, stale), and everything else
+// plain muted words. Pulse is only progress.
+export const BACKUP_META = {
+  ok: {
+    label: 'Backed up',
+    filled: false,
+    color: 'var(--nd-text-2)',
+    bg: 'transparent',
+    dot: 'var(--nd-ready)',
+    pulse: false,
+    glow: false,
+  },
+  unverified: {
+    label: 'Backed up',
+    filled: false,
+    color: 'var(--nd-text-2)',
+    bg: 'transparent',
+    dot: 'var(--nd-muted)',
+    pulse: false,
+    glow: false,
+  },
+  running: {
+    label: 'Backing up',
+    filled: false,
+    color: 'var(--nd-warn)',
+    bg: 'transparent',
+    dot: 'var(--nd-warn)',
+    pulse: true,
+    glow: false,
+  },
+  queued: {
+    label: 'Backup queued',
+    filled: false,
+    color: 'var(--nd-muted)',
+    bg: 'transparent',
+    dot: 'var(--nd-muted)',
+    pulse: false,
+    glow: false,
+  },
+  stale: {
+    label: 'Last backup',
+    filled: true,
+    color: 'var(--nd-alert)',
+    bg: 'var(--nd-alert-bg)',
+    dot: 'var(--nd-alert)',
+    pulse: false,
+    glow: false,
+  },
+  failing: {
+    label: 'Backup failed',
+    filled: true,
+    color: 'var(--nd-danger)',
+    bg: 'var(--nd-danger-bg)',
+    dot: 'var(--nd-danger)',
+    pulse: false,
+    glow: false,
+  },
+  paused: {
+    label: 'Backups paused',
+    filled: false,
+    color: 'var(--nd-muted)',
+    bg: 'transparent',
+    dot: 'var(--nd-muted)',
+    pulse: false,
+    glow: false,
+  },
+  first: {
+    label: 'First backup',
+    filled: false,
+    color: 'var(--nd-muted)',
+    bg: 'transparent',
+    dot: 'var(--nd-muted)',
+    pulse: false,
+    glow: false,
+  },
+  none: { label: 'No backups', filled: false, color: 'var(--nd-muted)', bg: 'transparent', dot: 'none', pulse: false, glow: false },
+  restoring: {
+    label: 'Restoring',
+    filled: false,
+    color: 'var(--nd-warn)',
+    bg: 'transparent',
+    dot: 'var(--nd-warn)',
+    pulse: true,
+    glow: false,
+  },
+} as const;
+
+export type BackupKey = keyof typeof BACKUP_META;
+
+// getBackupMeta reads a key and, for one it does not know, says so and answers
+// "No backups": the wrong guess here would be "Backed up".
+export function getBackupMeta(key: string) {
+  const meta = BACKUP_META[key as BackupKey];
+  if (!meta) {
+    console.error(`unknown backup state ${JSON.stringify(key)}`);
+    return BACKUP_META.none;
+  }
+  return meta;
+}
+
 export function getStatus(status: string) {
   return STATUS_META[status as keyof typeof STATUS_META] || STATUS_META.stopped;
 }

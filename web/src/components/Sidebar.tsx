@@ -31,6 +31,9 @@ interface SidebarProps {
   onOpenService?: (name: string) => void;
   // A newer release's tag, when there is one; it links to Settings.
   updateTag?: string;
+  // How many backups need the person; failing makes the count red, anything
+  // else amber. Absent or zero shows nothing.
+  backupsNeedYou?: { count: number; failing: boolean };
 }
 
 // ServiceLinks lists the services with how each is doing: a glowing dot when
@@ -114,25 +117,28 @@ function ServiceLinks({ services, current, onOpen }: { services: Service[]; curr
   );
 }
 
-// short is the label on a phone, where the four links share one row.
+// short is the label on a phone, where the links share one row.
 function NavLink({
   active,
   onClick,
   icon,
   label,
   short,
+  badge,
 }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
   short?: string;
+  // A count beside the label, and what it means for a screen reader.
+  badge?: { count: number; tone: 'danger' | 'alert'; says: string };
 }) {
   return (
     <button
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
-      aria-label={short ? label : undefined}
+      aria-label={badge ? `${label}, ${badge.says}` : short ? label : undefined}
       className="nd-nav-link"
       style={{
         flexShrink: 0,
@@ -161,6 +167,11 @@ function NavLink({
         </>
       ) : (
         label
+      )}
+      {badge && (
+        <span className="nd-nav-badge" data-tone={badge.tone} aria-hidden="true">
+          {badge.count}
+        </span>
       )}
     </button>
   );
@@ -205,6 +216,7 @@ export function Sidebar({
   currentService,
   onOpenService,
   updateTag,
+  backupsNeedYou,
 }: SidebarProps) {
   const caps = useCapabilities();
   return (
@@ -295,6 +307,31 @@ export function Sidebar({
               <ellipse cx="8" cy="3.4" rx="5.7" ry="2" stroke="currentColor" strokeWidth="1.4" />
               <path d="M2.3 3.4v4.4c0 1.1 2.55 2 5.7 2s5.7-.9 5.7-2V3.4" stroke="currentColor" strokeWidth="1.4" />
               <path d="M2.3 7.8v4.4c0 1.1 2.55 2 5.7 2s5.7-.9 5.7-2V7.8" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          }
+        />
+        <NavLink
+          active={view === 'backups'}
+          onClick={() => onNavigate('backups')}
+          label="Backups"
+          badge={
+            backupsNeedYou && backupsNeedYou.count > 0
+              ? {
+                  count: backupsNeedYou.count,
+                  tone: backupsNeedYou.failing ? 'danger' : 'alert',
+                  says: `${backupsNeedYou.count} ${backupsNeedYou.count === 1 ? 'needs' : 'need'} you`,
+                }
+              : undefined
+          }
+          icon={
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="1.5" y="2" width="13" height="3.5" rx="1" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M2.5 5.5V12a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5M6.5 8.5h3"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
             </svg>
           }
         />

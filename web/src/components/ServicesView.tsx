@@ -1,4 +1,6 @@
-import type { Service, ServiceRecipe } from '../types';
+import type { BackupDestination, BackupOverview, BackupSubject, Service, ServiceRecipe } from '../types';
+import { chipInputOf, describeBackup } from '../backups';
+import { BackupChip } from './backups/BackupChip';
 import { buildProgress, machineCount, machines, machineSummary, serviceRail } from '../services';
 import { BootRail } from '../ui/BootRail';
 import { ServiceBadge } from '../ui/ServiceBadge';
@@ -14,6 +16,8 @@ interface ServicesViewProps {
   hostname: string;
   onLaunch: (recipe: ServiceRecipe) => void;
   onOpen: (name: string) => void;
+  // How backups stand; a service that can be backed up shows a line for it.
+  backups?: BackupOverview | null;
 }
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -77,11 +81,22 @@ function LaunchTile({ recipe, onLaunch }: { recipe: ServiceRecipe; onLaunch: () 
   );
 }
 
-function ServiceCard({ svc, onOpen }: { svc: Service; onOpen: () => void }) {
+function ServiceCard({
+  svc,
+  backup,
+  destinations,
+  onOpen,
+}: {
+  svc: Service;
+  backup: BackupSubject | undefined;
+  destinations: BackupDestination[];
+  onOpen: () => void;
+}) {
   const rail = serviceRail(svc);
   const progress = buildProgress(svc);
   // The first output that is safe to show on a card: an address, never a key.
   const headline = svc.outputs.find(o => !o.secret);
+  const chip = describeBackup(backup ? chipInputOf(backup, destinations) : { health: 'none', last_ok_unix: 0, failures: 0 });
   return (
     <button
       onClick={onOpen}
@@ -143,11 +158,12 @@ function ServiceCard({ svc, onOpen }: { svc: Service; onOpen: () => void }) {
           {headline.value}
         </div>
       )}
+      {backup && <BackupChip state={chip.state} text={chip.text} title={chip.title} />}
     </button>
   );
 }
 
-export function ServicesView({ catalog, services, error, hostname, onLaunch, onOpen }: ServicesViewProps) {
+export function ServicesView({ catalog, services, error, hostname, onLaunch, onOpen, backups = null }: ServicesViewProps) {
   return (
     <div style={{ padding: '28px clamp(16px, 3vw, 40px) 60px', maxWidth: 1320, width: '100%' }}>
       <h1 style={{ margin: '0 0 4px', fontSize: 28, fontWeight: 650, letterSpacing: '-0.025em' }}>Services</h1>
@@ -190,7 +206,13 @@ export function ServicesView({ catalog, services, error, hostname, onLaunch, onO
           </h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))', gap: 14 }}>
             {services.map(svc => (
-              <ServiceCard key={svc.name} svc={svc} onOpen={() => onOpen(svc.name)} />
+              <ServiceCard
+                key={svc.name}
+                svc={svc}
+                backup={backups?.subjects.find(b => b.kind === 'service' && b.name === svc.name && b.backupable)}
+                destinations={backups?.destinations ?? []}
+                onOpen={() => onOpen(svc.name)}
+              />
             ))}
           </div>
         </section>
